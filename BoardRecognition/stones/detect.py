@@ -1,0 +1,102 @@
+"""
+Stone detection: for every intersection, decide EMPTY / BLACK / WHITE.
+
+YOU WRITE THE BODY of every method marked TODO. The structure, the names and the
+numbered steps are here so you can fill them in one at a time and run
+`python run_stones.py` after each one to SEE what you did (see stones/visualize.py).
+
+Input  : the photo + `points` from BoardRecognition.intersections()  -> shape (rows, cols, 2)
+Output : an int array `board` of shape (rows, cols) with values EMPTY / BLACK / WHITE
+
+Suggested order (each step is testable on its own, see NOTES.md for the pipeline picture):
+  1. spacing()        how big is one cell at each point?   (needed to size the sampling patch)
+  2. samplePatch()    cut a small circle around one point
+  3. features()       turn that patch into a few numbers
+  4. classify()       numbers -> EMPTY / BLACK / WHITE
+  5. process()        loop over all rows x cols, return the board
+"""
+import numpy as np
+import cv2
+
+EMPTY, BLACK, WHITE = 0, 1, 2
+SYMBOLS = {EMPTY: ".", BLACK: "X", WHITE: "O"}   # for printing the board in the terminal
+
+
+class StoneRecognition:
+    def __init__(self, patch_ratio=0.35):
+        # Radius of the sampling circle as a fraction of the local cell size.
+        # A stone covers about 0.45 of a cell radius-wise, so 0.35 stays INSIDE the stone
+        # and does not touch the grid lines or the neighbours. Tune it!
+        self.patch_ratio = patch_ratio
+
+        # Things you may want to remember after process() has run (handy for debugging/plots):
+        self.board = None        # (rows, cols) ints
+        self.features_ = None    # (rows, cols, n_features) floats
+        self.wood = None         # typical colour of an empty intersection (reference for "not a stone")
+
+    # ------------------------------------------------------------------ step 1
+    def spacing(self, points):
+        """Local cell size in pixels at EVERY intersection, shape (rows, cols).
+
+        Why not one number for the whole board? Perspective: cells far from the camera are
+        smaller than near ones, so the patch radius must change with the point.
+
+        Hint: distance to the neighbour on the right / below, e.g. np.linalg.norm(points[:, 1:] - points[:, :-1], axis=-1).
+              Edge points have only one neighbour -> pad or copy the nearest value.
+        """
+        raise NotImplementedError("TODO step 1: local spacing")
+
+    # ------------------------------------------------------------------ step 2
+    def samplePatch(self, image, center, radius):
+        """Pixels (or just their values) inside a circle of `radius` around `center` (x, y).
+
+        Hint: make a black mask with cv2.circle(mask, center, radius, 255, -1),
+              then image[mask > 0] gives you only the pixels inside the circle -> shape (N, 3) for colour.
+        Careful: points near the photo border -> keep the circle inside the image.
+        """
+        raise NotImplementedError("TODO step 2: circular patch")
+
+    # ------------------------------------------------------------------ step 3
+    def features(self, patch):
+        """Numbers that describe one patch, e.g. a 1-D np.array([...]).
+
+        Ideas to try (pick 1-3, compare on the debug picture):
+          - mean brightness (gray)          black stone = dark, white stone = bright
+          - mean of each colour channel     white stones can look blue/grey under a warm lamp
+          - standard deviation              a stone is smooth, wood grain + a grid line is not
+          - brightness relative to self.wood  survives changes in lighting better than a fixed threshold
+        """
+        raise NotImplementedError("TODO step 3: features")
+
+    # ------------------------------------------------------------------ step 4
+    def classify(self, features):
+        """Decide EMPTY / BLACK / WHITE from the features of ALL points.
+
+        `features` has shape (rows * cols, n_features) - you see the WHOLE board at once,
+        so you can compare points with each other instead of using a magic number.
+
+        Options (easy -> harder):
+          a) two fixed thresholds on brightness                       (breaks when the light changes)
+          b) thresholds relative to the median brightness of the board (most points are empty!)
+          c) cv2.kmeans / sklearn KMeans with k = 3                    (what is the cluster order? sort by brightness)
+          d) a small classifier trained on hand-labelled data (data/ground_truth/)
+        """
+        raise NotImplementedError("TODO step 4: classify")
+
+    # ------------------------------------------------------------------ step 5
+    def process(self, image, points):
+        """Run everything. Returns `board`, shape (rows, cols), values EMPTY/BLACK/WHITE."""
+        rows, cols = points.shape[:2]
+        # TODO step 5:
+        #   (1) r = self.spacing(points)
+        #   (2) for each (row, col): patch = self.samplePatch(image, points[row, col], r[row, col] * self.patch_ratio)
+        #   (3) feats[row, col] = self.features(patch)
+        #   (4) labels = self.classify(feats.reshape(rows * cols, -1))
+        #   (5) self.board = labels.reshape(rows, cols); return it
+        raise NotImplementedError("TODO step 5: process")
+
+
+def printBoard(board):
+    """Print the board in the terminal: X = black, O = white, . = empty."""
+    for row in board:
+        print(" ".join(SYMBOLS[int(v)] for v in row))

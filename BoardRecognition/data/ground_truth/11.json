@@ -1,0 +1,6 @@
+{
+  "_help": "Fill in by hand. [row, col] counted from 0, row 0 = TOP line, col 0 = LEFT line, as seen in data/11.png. Look at data/result/detected grid.png to count.",
+  "size": 19,
+  "black": [],
+  "white": []
+}
