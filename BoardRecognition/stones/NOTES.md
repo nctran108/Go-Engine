@@ -51,3 +51,28 @@ Deep-learning route (only if the classical way is not enough):
 - Roboflow Universe datasets (labelled boards/stones, e.g. "Go Positions") - https://universe.roboflow.com/detect-rhm8j/go-positions-24ul8
 
 Not checked in depth: I only read search summaries, not the repositories or papers themselves.
+
+## Real-time play (the real goal)
+
+```
+ camera frame ──► locked grid (found ONCE on the empty board)
+              ──► StoneRecognition.process        observed board
+              ──► MoveDetector.update(observed, expected-from-engine)
+                       │  one NEW stone, same spot, stable for ~8 frames, no hand in view
+                       ▼
+              engine: is_valid_move? ──► apply_move ──► agent.select_move ──► "play D4" (screen/voice)
+                                                         human places the agent's stone ──► camera confirms
+```
+
+Design decisions worth reading about / thinking through:
+- **Lock the grid once.** Re-detecting corners every frame is slow and jittery. Add a cheap "did the camera move?" check.
+- **Compare with the engine's board, not with the previous frame.** The engine is the source of truth.
+  Only "new stone on an expected-empty point" matters. Missing stones are ignored (captures, hands).
+- **Debounce.** Require the same single change for N frames. A hand over the board = many changes -> ignore.
+- **The agent has no arm.** The human puts the agent's stones down too. The camera must confirm the stone
+  lands on the point the agent chose, otherwise warn.
+- **Coordinates:** vision is 0-indexed, row 0 at the top. Engine is 1-indexed, row 1 at the bottom (GTP style). See `visionToEngine`.
+- **Fix the camera:** fixed mount, fixed exposure + white balance, even light, no glare on white stones.
+- **Fallback:** a keypress to "resync" (re-read the whole board and compare with the engine) and a manual way to enter a move.
+
+Files: `stones/tracker.py` (MoveDetector + coordinate helpers) and `realtime.py` (the loop). Both are skeletons.
