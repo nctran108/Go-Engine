@@ -65,7 +65,7 @@ class StoneRecognition:
         Careful: points near the photo border -> keep the circle inside the image.
         """
         mask = np.zeros(image.shape[:2], np.uint8) # blank mask
-        cv2.circle(mask, np.int32(center).round(), int(round(radius)), 255, -1) # draw a white circle
+        cv2.circle(mask, (int(round(center[0])), int(round(center[1]))), int(round(radius)), 255, -1) # draw a white circle
         return image[mask > 0] # keep only the pixels under the white part
 
     # ------------------------------------------------------------------ step 3
