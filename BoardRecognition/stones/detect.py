@@ -44,7 +44,17 @@ class StoneRecognition:
         Hint: distance to the neighbour on the right / below, e.g. np.linalg.norm(points[:, 1:] - points[:, :-1], axis=-1).
               Edge points have only one neighbour -> pad or copy the nearest value.
         """
-        raise NotImplementedError("TODO step 1: local spacing")
+        dh = np.linalg.norm(points[:, 1:] - points[:, :-1], axis=-1) # horizontal diff shape (19, 18)
+        dv = np.linalg.norm(points[1:] - points[:-1], axis=-1)      # vertical diff shape (18, 19)
+
+        # fix shape by add pad on both side
+        p = np.pad(dh, ((0, 0), (1, 1)), mode="edge")   # (19, 20): one extra column on each side
+        h = (p[:, :-1] + p[:, 1:]) / 2                   # (19, 19)
+
+        p = np.pad(dv, ((1, 1), (0, 0)), mode="edge")   # (20, 19): one extra row on each side
+        v = (p[:-1] + p[1:]) / 2                        # (19, 19)
+
+        return (h + v) / 2
 
     # ------------------------------------------------------------------ step 2
     def samplePatch(self, image, center, radius):
