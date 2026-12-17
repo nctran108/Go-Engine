@@ -48,11 +48,11 @@ class StoneRecognition:
         dv = np.linalg.norm(points[1:] - points[:-1], axis=-1)      # vertical diff shape (18, 19)
 
         # fix shape by add pad on both side
-        p = np.pad(dh, ((0, 0), (1, 1)), mode="edge")   # (19, 20): one extra column on each side
-        h = (p[:, :-1] + p[:, 1:]) / 2                   # (19, 19)
+        ph = np.pad(dh, ((0, 0), (1, 1)), mode="edge")   # (19, 20): one extra column on each side
+        h = (ph[:, :-1] + p[:, 1:]) / 2                   # (19, 19)
 
-        p = np.pad(dv, ((1, 1), (0, 0)), mode="edge")   # (20, 19): one extra row on each side
-        v = (p[:-1] + p[1:]) / 2                        # (19, 19)
+        pv = np.pad(dv, ((1, 1), (0, 0)), mode="edge")   # (20, 19): one extra row on each side
+        v = (pv[:-1] + p[1:]) / 2                        # (19, 19)
 
         return (h + v) / 2
 
