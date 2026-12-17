@@ -49,10 +49,10 @@ class StoneRecognition:
 
         # fix shape by add pad on both side
         ph = np.pad(dh, ((0, 0), (1, 1)), mode="edge")   # (19, 20): one extra column on each side
-        h = (ph[:, :-1] + p[:, 1:]) / 2                   # (19, 19)
+        h = (ph[:, :-1] + ph[:, 1:]) / 2                   # (19, 19)
 
         pv = np.pad(dv, ((1, 1), (0, 0)), mode="edge")   # (20, 19): one extra row on each side
-        v = (pv[:-1] + p[1:]) / 2                        # (19, 19)
+        v = (pv[:-1] + pv[1:]) / 2                        # (19, 19)
 
         return (h + v) / 2
 
@@ -64,7 +64,9 @@ class StoneRecognition:
               then image[mask > 0] gives you only the pixels inside the circle -> shape (N, 3) for colour.
         Careful: points near the photo border -> keep the circle inside the image.
         """
-        raise NotImplementedError("TODO step 2: circular patch")
+        mask = np.zeros(image.shape[:2], np.uint8) # blank mask
+        cv2.circle(mask, np.int32(center).round(), int(round(radius)), 255, -1) # draw a white circle
+        return image[mask > 0] # keep only the pixels under the white part
 
     # ------------------------------------------------------------------ step 3
     def features(self, patch):
@@ -99,7 +101,11 @@ class StoneRecognition:
         rows, cols = points.shape[:2]
         # TODO step 5:
         #   (1) r = self.spacing(points)
+        r = self.spacing(points)
         #   (2) for each (row, col): patch = self.samplePatch(image, points[row, col], r[row, col] * self.patch_ratio)
+        for row in range(rows):
+            for col in range(cols):
+                patch = self.samplePatch(image, points[row, col], r[row, col] * self.patch_ratio)
         #   (3) feats[row, col] = self.features(patch)
         #   (4) labels = self.classify(feats.reshape(rows * cols, -1))
         #   (5) self.board = labels.reshape(rows, cols); return it
