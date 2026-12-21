@@ -7,14 +7,14 @@ import keras
 from keras.models import load_model, save_model, Model
 import tensorflow as tf
 
-def save_model_to_hdf5_group(model: Model, f):
+def save_model_to_hdf5_group(model, f):
     # Use Keras save_model to save the full model (including optimizer
     # state) to a file.
     # Then we can embed the contents of that HDF5 file inside ours.
     tempfd, tempfname = tempfile.mkstemp(prefix='tmp-kerasmodel', suffix='.h5')
     try:
         os.close(tempfd)
-        tf.keras.models.save_model(model, tempfname)
+        save_model(model, tempfname)
         serialized_model = h5py.File(tempfname, 'r')
         root_item = serialized_model.get('/')
         serialized_model.copy(root_item, f, 'kerasmodel')
@@ -23,7 +23,7 @@ def save_model_to_hdf5_group(model: Model, f):
         os.unlink(tempfname)
 
 
-def load_model_from_hdf5_group(f, custom_objects=None):
+def load_model_from_hdf5_group(f, custom_objects=None, compile=True):
     # Extract the model into a temporary file. Then we can use Keras
     # load_model to read it.
     tempfd, tempfname = tempfile.mkstemp(prefix='tmp-kerasmodel', suffix='.h5')
@@ -36,11 +36,12 @@ def load_model_from_hdf5_group(f, custom_objects=None):
         for k in root_item.keys():
             f.copy(root_item.get(k), serialized_model, k)
         serialized_model.close()
-        return tf.keras.models.load_model(tempfname, custom_objects=custom_objects)
+        return load_model(
+            tempfname, custom_objects=custom_objects, compile=compile)
     finally:
         os.unlink(tempfname)
 
-def save_model_to_json(model: Model, f):
+def save_model_to_json(model, f):
     pass
 
 def load_model_from_json(f):

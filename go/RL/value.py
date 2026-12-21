@@ -33,26 +33,25 @@ class ValueAgent(Agent):
     def select_move(self, game_state):
         # Loop over all legal moves
         moves = []
-        board_tensor = []
+        board_tensors = []
         for move in game_state.legal_moves():
             if not move.is_play:
                 continue
             next_state = game_state.apply_move(move)
-            board_tensor = self.encoder.encode(next_state)
             moves.append(move)
-            board_tensor.append(board_tensor)
+            board_tensors.append(self.encoder.encode(next_state))
 
         if not moves:
             return goboard.Move.pass_turn()
 
-        board_tensor = np.array(board_tensor)
+        board_tensors = np.array(board_tensors)
 
         # values of the next state from opponent's perspective
-        opp_values = self.model.predict(board_tensor)
+        opp_values = self.model.predict(board_tensors)
         opp_values = np.reshape(opp_values, len(moves))
 
         # Values from our perspective
-        values = 1 - opp_values
+        values = -opp_values
 
         if self.policy == 'eps-greedy':
             ranked_moves = self.rank_moves_eps_greedy(values)
@@ -63,7 +62,7 @@ class ValueAgent(Agent):
             move = moves[move_idx]
             if not is_point_an_eye(game_state.board, move.point, game_state.next_player):
                 if self.collector is not None:
-                    self.collector.record_decision(state=board_tensor,
+                    self.collector.record_decision(state=board_tensors[move_idx],
                                                     action=self.encoder.encode_point(move.point))
                 self.last_move_value = float(values[move_idx])
                 return move
@@ -79,7 +78,7 @@ class ValueAgent(Agent):
         return ranked_moves[::-1]
 
     def rank_moves_weighted(self, values):
-        p = values / np.sum(values)
+        p = (values + 1) / np.sum(values + 1)  # values are in [-1, 1]
         p = np.power(p, 1.0 / self.temperature)
         p = p / np.sum(p)
         return np.random.choice(np.arange(0, len(values)),
@@ -104,7 +103,7 @@ class ValueAgent(Agent):
         y = np.zeros((n,))
         for i in range(n):
             reward = experience.rewards[i]
-            y[i] = 1 if reward > 0 else 0
+            y[i] = 1 if reward > 0 else -1
         
         self.model.fit(experience.states, y,
                         batch_size=batch_size,
@@ -113,8 +112,9 @@ class ValueAgent(Agent):
     def diagnostics(self):
         return {'value': self.last_move_value}
 
-def load_value_agent(h5file):
-    model = kerasutil.load_model_from_hdf5_group(h5file['model'])
+def load_value_agent(h5file, custom_objects=None, compile=True):
+    model = kerasutil.load_model_from_hdf5_group(
+        h5file['model'], custom_objects=custom_objects, compile=compile)
     encoder_name = h5file['encoder'].attrs['name']
     if not isinstance(encoder_name, str):
         encoder_name = encoder_name.decode('ascii')

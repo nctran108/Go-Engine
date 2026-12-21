@@ -51,7 +51,7 @@ def experience_simulation(num_games, agent1, agent2):
         if color1 == Player.black:
             black_player, white_player = agent1, agent2
         else:
-            white_player, black_player = agent2, agent1
+            black_player, white_player = agent2, agent1
         game_record = simulate_game(black_player, white_player)
         if game_record.winner == color1:
             collector1.complete_episode(reward=1)
