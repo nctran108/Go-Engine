@@ -156,13 +156,14 @@ class StoneRecognition:
         """Run everything. Returns `board`, shape (rows, cols), values EMPTY/BLACK/WHITE."""
         rows, cols = points.shape[:2]
         r = self.spacing(points)
-        feats = np.zeros(points.shape[:2])
+        feats = np.zeros((rows, cols, 2))
         for row in range(rows):
             for col in range(cols):
                 patch = self.samplePatch(image, points[row, col], r[row, col] * self.patch_ratio)
                 feats[row, col] = self.features(patch)
-                labels = self.classify(feats.reshape(rows * cols, -1))
-                self.board = labels.reshape(rows, cols)
+                self.features_ = feats
+        labels = self.classify(feats.reshape(rows * cols, -1))
+        self.board = labels.reshape(rows, cols)
         return self.board
         raise NotImplementedError("TODO step 5: process")
 
