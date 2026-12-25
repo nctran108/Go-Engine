@@ -23,7 +23,8 @@ SYMBOLS = {EMPTY: ".", BLACK: "X", WHITE: "O"}   # for printing the board in the
 
 
 class StoneRecognition:
-    def __init__(self, patch_ratio=0.35, t_black=0.2, t_white_gray=0.8, t_white_spread=1.0):
+    def __init__(self, patch_ratio=0.35, t_black=0.2, t_white_gray=0.8, t_white_spread=1.0,
+                 t_ref_black=0.5, t_ref_bright=1.35, t_ref_chroma=0.12):
         # Radius of the sampling circle as a fraction of the local cell size.
         # A stone covers about 0.45 of a cell radius-wise, so 0.35 stays INSIDE the stone
         # and does not touch the grid lines or the neighbours. Tune it!
@@ -38,6 +39,12 @@ class StoneRecognition:
         self.t_black = t_black
         self.t_white_gray = t_white_gray
         self.t_white_spread = t_white_spread
+
+        # Empty-board reference (see calibrate()). None -> process() falls back to the old rule.
+        self.reference = None    # (rows*cols, 3) mean B, G, R of every point on the EMPTY board
+        self.t_ref_black = t_ref_black      # ratio below this      -> BLACK
+        self.t_ref_bright = t_ref_bright    # ratio above this      -> WHITE (much brighter than empty)
+        self.t_ref_chroma = t_ref_chroma    # chroma change above   -> WHITE (colour lost, same brightness)
 
     # ------------------------------------------------------------------ step 1
     def spacing(self, points):
@@ -151,21 +158,91 @@ class StoneRecognition:
         return labels
         raise NotImplementedError("TODO step 4: classify")
 
+    # ------------------------------------------------------- empty-board reference
+    def meanColours(self, image, points):
+        """Mean B, G, R of the sampling patch at every point, shape (rows*cols, 3)."""
+        rows, cols = points.shape[:2]
+        r = self.spacing(points)
+        out = np.zeros((rows, cols, 3))
+        for row in range(rows):
+            for col in range(cols):
+                patch = self.samplePatch(image, points[row, col], r[row, col] * self.patch_ratio)
+                if patch.size == 0:
+                    raise ValueError("empty patch: intersection is outside the photo")
+                out[row, col] = patch.astype(np.float64).mean(axis=0)
+        return out.reshape(rows * cols, 3)
+
+    def calibrate(self, images, points):
+        """Remember what every point looks like on the EMPTY board.
+
+        `images` is one photo or a list of frames of the same empty board (the mean over
+        frames removes camera noise). Call it once, when the grid is locked.
+        """
+        if not isinstance(images, (list, tuple)):
+            images = [images]
+        if len(images) == 0:
+            raise ValueError("calibrate() needs at least one frame")
+        self.reference = np.mean([self.meanColours(im, points) for im in images], axis=0)
+        return self.reference
+
+    @staticmethod
+    def _gray(bgr):
+        return 0.114 * bgr[:, 0] + 0.587 * bgr[:, 1] + 0.299 * bgr[:, 2]
+
+    def changeFeatures(self, now):
+        """How much did every point change compared with its own empty value?
+
+        ratio  : brightness now / brightness when empty, divided by the median ratio of the
+                 whole board (cancels a global light change).
+        chroma : change of the colour after dividing out the brightness (a white stone on
+                 tan wood has the same brightness but loses its colour).
+        """
+        ref = self.reference
+        gray_now, gray_ref = self._gray(now), self._gray(ref)
+        eps = 1e-6
+        ratio = gray_now / (gray_ref + eps)
+        ratio = ratio / (np.median(ratio) + eps)
+        colour_now = now / (gray_now[:, None] + eps)
+        colour_ref = ref / (gray_ref[:, None] + eps)
+        chroma = np.linalg.norm(colour_now - colour_ref, axis=1)
+        return ratio, chroma
+
+    def classifyChange(self, ratio, chroma):
+        """ratio, chroma (length rows*cols) -> labels, same style as classify()."""
+        black = ratio < self.t_ref_black
+        white = ~black & ((ratio > self.t_ref_bright) | (chroma > self.t_ref_chroma))
+        labels = np.full(len(ratio), EMPTY)
+        labels[black] = BLACK
+        labels[white] = WHITE
+        return labels
+
     # ------------------------------------------------------------------ step 5
     def process(self, image, points):
-        """Run everything. Returns `board`, shape (rows, cols), values EMPTY/BLACK/WHITE."""
+        """Run everything. Returns `board`, shape (rows, cols), values EMPTY/BLACK/WHITE.
+
+        With a reference (calibrate() was called) every point is compared with its own empty
+        value. Without one it uses the single-photo rule from classify().
+        """
         rows, cols = points.shape[:2]
+        if self.reference is not None:
+            if self.reference.shape[0] != rows * cols:
+                raise ValueError("reference was made for a different grid size")
+            now = self.meanColours(image, points)
+            ratio, chroma = self.changeFeatures(now)
+            self.features_ = np.stack([ratio, chroma], axis=1).reshape(rows, cols, 2)
+            self.board = self.classifyChange(ratio, chroma).reshape(rows, cols)
+            return self.board
+
         r = self.spacing(points)
         feats = np.zeros((rows, cols, 2))
         for row in range(rows):
             for col in range(cols):
                 patch = self.samplePatch(image, points[row, col], r[row, col] * self.patch_ratio)
                 feats[row, col] = self.features(patch)
-                self.features_ = feats
+        self.features_ = feats
         labels = self.classify(feats.reshape(rows * cols, -1))
         self.board = labels.reshape(rows, cols)
         return self.board
-        raise NotImplementedError("TODO step 5: process")
 
 
 def printBoard(board):
