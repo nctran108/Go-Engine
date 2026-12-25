@@ -17,15 +17,10 @@ import numpy as np
 from .detect import EMPTY, BLACK, WHITE
 
 import sys
-import platform
+from pathlib import Path
 
-os_name = platform.system()
-
-if os_name == "Windows":
-    sys.path.append('d:\\study\\Go-Engine')
-else:
-    sys.path.insert(0, "~/Go-Engine")
-
+# repo root = two folders above this file (stones/ -> BoardRecognition/ -> Go-Engine/)
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from go.gotypes import Point, Player
 
