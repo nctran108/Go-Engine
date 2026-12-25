@@ -23,7 +23,7 @@ SYMBOLS = {EMPTY: ".", BLACK: "X", WHITE: "O"}   # for printing the board in the
 
 
 class StoneRecognition:
-    def __init__(self, patch_ratio=0.35):
+    def __init__(self, patch_ratio=0.35, t_black=0.2, t_white_gray=0.8, t_white_spread=1.0):
         # Radius of the sampling circle as a fraction of the local cell size.
         # A stone covers about 0.45 of a cell radius-wise, so 0.35 stays INSIDE the stone
         # and does not touch the grid lines or the neighbours. Tune it!
@@ -33,6 +33,11 @@ class StoneRecognition:
         self.board = None        # (rows, cols) ints
         self.features_ = None    # (rows, cols, n_features) floats
         self.wood = None         # typical colour of an empty intersection (reference for "not a stone")
+
+        # threadhold for clisification
+        self.t_black = t_black
+        self.t_white_gray = t_white_gray
+        self.t_white_spread = t_white_spread
 
     # ------------------------------------------------------------------ step 1
     def spacing(self, points):
@@ -133,16 +138,16 @@ class StoneRecognition:
         s = spread / self.wood
 
         # the black rule
-        black = g < t_black
+        black = g < self.t_black
 
         # the white rule
-        white = (g > t_white_gray) & (s > t_white_spread)
+        white = (g > self.t_white_gray) & (s > self.t_white_spread)
 
         # label
         labels = np.full(len(features), EMPTY)
         labels[black] = BLACK
         labels[white] = WHITE
-        
+
         return labels
         raise NotImplementedError("TODO step 4: classify")
 
