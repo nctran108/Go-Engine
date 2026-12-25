@@ -69,18 +69,21 @@ class StoneRecognition:
         r = int(round(radius))
 
         # box around circle
-        x0 = x - r      
+        x0 = max(0 , x - r)
         x1 = x + r + 1
-        y0 = y - r      
+        y0 = max(0, y - r)
         y1 = y + r + 1
 
-        image[-5:30].shape    # (0, 2026, 3), not 35 rows
         crop = image[y0:y1, x0:x1]       # rows are y, columns are x
 
+        if crop.size == 0:
+            mask = np.zeros(image.shape[:2], np.uint8)
+            cv2.circle(mask, (x,y), r, 255, -1)
+            return image[mask > 0]
         
-        mask = np.zeros(image.shape[:2], np.uint8) # blank mask
-        cv2.circle(mask, (int(round(center[0])), int(round(center[1]))), int(round(radius)), 255, -1) # draw a white circle
-        return image[mask > 0] # keep only the pixels under the white part
+        mask = np.zeros(crop.shape[:2], np.uint8) # blank mask
+        cv2.circle(mask, (x, y), r, 255, -1) # draw a white circle
+        return crop[mask > 0] # keep only the pixels under the white part
 
     # ------------------------------------------------------------------ step 3
     def features(self, patch):
