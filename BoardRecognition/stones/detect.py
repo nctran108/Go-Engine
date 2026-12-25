@@ -96,6 +96,8 @@ class StoneRecognition:
           - standard deviation              a stone is smooth, wood grain + a grid line is not
           - brightness relative to self.wood  survives changes in lighting better than a fixed threshold
         """
+        if patch.size == 0:
+            raise ValueError("empty patch: intersection is outside the photo")
         f = patch.astype(np.float64)
         
         blue = f[:, 0]
@@ -103,7 +105,7 @@ class StoneRecognition:
         red = f[:, 2]
         gray = 0.114*blue + 0.587*green + 0.299*red
 
-        mean_gray = f.mean(axis=1)
+        mean_gray = np.mean(gray)
         spread = np.std(gray)
         
         return np.array([mean_gray, spread])
@@ -122,22 +124,41 @@ class StoneRecognition:
           c) cv2.kmeans / sklearn KMeans with k = 3                    (what is the cluster order? sort by brightness)
           d) a small classifier trained on hand-labelled data (data/ground_truth/)
         """
+        gray = features[:, 0]
+        spread = features[:, 1]
+        self.wood = np.median(gray)
+
+        # normalise
+        g = gray / self.wood
+        s = spread / self.wood
+
+        # the black rule
+        black = g < t_black
+
+        # the white rule
+        white = (g > t_white_gray) & (s > t_white_spread)
+
+        # label
+        labels = np.full(len(features), EMPTY)
+        labels[black] = BLACK
+        labels[white] = WHITE
+        
+        return labels
         raise NotImplementedError("TODO step 4: classify")
 
     # ------------------------------------------------------------------ step 5
     def process(self, image, points):
         """Run everything. Returns `board`, shape (rows, cols), values EMPTY/BLACK/WHITE."""
         rows, cols = points.shape[:2]
-        # TODO step 5:
-        #   (1) r = self.spacing(points)
         r = self.spacing(points)
-        #   (2) for each (row, col): patch = self.samplePatch(image, points[row, col], r[row, col] * self.patch_ratio)
+        feats = np.zeros(points.shape[:2])
         for row in range(rows):
             for col in range(cols):
                 patch = self.samplePatch(image, points[row, col], r[row, col] * self.patch_ratio)
-        #   (3) feats[row, col] = self.features(patch)
-        #   (4) labels = self.classify(feats.reshape(rows * cols, -1))
-        #   (5) self.board = labels.reshape(rows, cols); return it
+                feats[row, col] = self.features(patch)
+                labels = self.classify(feats.reshape(rows * cols, -1))
+                self.board = labels.reshape(rows, cols)
+        return self.board
         raise NotImplementedError("TODO step 5: process")
 
 
