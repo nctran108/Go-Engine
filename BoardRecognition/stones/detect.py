@@ -74,15 +74,16 @@ class StoneRecognition:
         y0 = max(0, y - r)
         y1 = y + r + 1
 
-        crop = image[y0:y1, x0:x1]       # rows are y, columns are x
+        # rows are y, columns are x
+        crop = image[y0:y1, x0:x1]
 
         if crop.size == 0:
             mask = np.zeros(image.shape[:2], np.uint8)
-            cv2.circle(mask, (x,y), r, 255, -1)
+            cv2.circle(mask, (x, y), r, 255, -1)
             return image[mask > 0]
         
         mask = np.zeros(crop.shape[:2], np.uint8) # blank mask
-        cv2.circle(mask, (x, y), r, 255, -1) # draw a white circle
+        cv2.circle(mask, (x - x0, y - y0), r, 255, -1) # draw a white circle
         return crop[mask > 0] # keep only the pixels under the white part
 
     # ------------------------------------------------------------------ step 3
