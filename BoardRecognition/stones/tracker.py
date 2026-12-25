@@ -58,6 +58,8 @@ class MoveDetector:
         hidden by a hand must not count as a capture.
         Returns a list of (row, col, colour).
         """
+        rr, cc = np.nonzero((expected == EMPTY) & (observed != EMPTY))      # new stones only
+        return [(int(r), int(c), int(observed[r, c])) for r, c in zip(rr, cc)]
         raise NotImplementedError("TODO")
 
     def update(self, observed, expected):
@@ -71,4 +73,15 @@ class MoveDetector:
           (5) count >= stable_frames -> return it (and reset so it is reported only once)
         Think about: what if two stones appear (a capture move plus a hand)? what if it is the WRONG colour?
         """
+        disturbed = int((observed != expected).sum())                       # ANY mismatch: new, missing, wrong colour
+        if disturbed > self.max_changes:                                    # (2) hand / bump
+            self.candidate, self.count = None, 0; return None
+        changes = self.diff(observed, expected)                             # (1)
+        if len(changes) != 1:                                               # (4) none, or ambiguous
+            self.candidate, self.count = None, 0; return None
+        if changes[0] == self.candidate: self.count += 1                    # (3) same one again
+        else: self.candidate, self.count = changes[0], 1                    #     a different one
+        if self.count >= self.stable_frames:                                # (5) confirmed
+            move = self.candidate; self.candidate, self.count = None, 0; return move
+        return None
         raise NotImplementedError("TODO")
