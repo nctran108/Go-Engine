@@ -96,6 +96,17 @@ class StoneRecognition:
           - standard deviation              a stone is smooth, wood grain + a grid line is not
           - brightness relative to self.wood  survives changes in lighting better than a fixed threshold
         """
+        f = patch.astype(np.float64)
+        
+        blue = f[:, 0]
+        green = f[:, 1]
+        red = f[:, 2]
+        gray = 0.114*blue + 0.587*green + 0.299*red
+
+        mean_gray = f.mean(axis=1)
+        spread = np.std(gray)
+        
+        return np.array([mean_gray, spread])
         raise NotImplementedError("TODO step 3: features")
 
     # ------------------------------------------------------------------ step 4
