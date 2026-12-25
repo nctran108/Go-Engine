@@ -16,6 +16,19 @@ Data flow (see NOTES.md, section "Real-time"):
 import numpy as np
 from .detect import EMPTY, BLACK, WHITE
 
+import sys
+import platform
+
+os_name = platform.system()
+
+if os_name == "Windows":
+    sys.path.append('d:\\study\\Go-Engine')
+else:
+    sys.path.insert(0, "~/Go-Engine")
+
+
+from go.gotypes import Point, Player
+
 
 def visionToEngine(r, c, rows=19):
     """Vision index (row 0 = TOP of the photo, col 0 = LEFT) -> engine Point(row, col), 1-indexed, row 1 = BOTTOM.
@@ -23,11 +36,13 @@ def visionToEngine(r, c, rows=19):
     CHECK this with your camera: if you view the board from the other side, rows/cols flip.
     The engine/GTP convention is in go/gtp/board.py (columns A..T without I, row 1 = bottom line).
     """
+    return (rows - r, c + 1)
     raise NotImplementedError("TODO: return (rows - r, c + 1)  - then test it against a known stone")
 
 
 def engineToVision(row, col, rows=19):
     """Inverse of visionToEngine (needed to show 'play here' hints and to check the AI's move)."""
+    return (rows - row, col - 1)
     raise NotImplementedError("TODO")
 
 
@@ -36,6 +51,13 @@ def boardFromEngine(game_state, rows=19, cols=19):
 
     Hint: game_state.board.get(Point(row, col)) returns Player.black / Player.white / None.
     """
+    out = np.zeros((rows, cols), int)
+    for r in range(rows):
+        for c in range(cols):
+            er, ec = visionToEngine(r, c, rows)
+            p = game_state.board.get(Point(er, ec))
+            out[r, c] = BLACK if p == Player.black else WHITE if p == Player.white else EMPTY
+    return out
     raise NotImplementedError("TODO")
 
 
