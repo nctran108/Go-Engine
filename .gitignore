@@ -7,3 +7,6 @@ go/data/process
 checkpoints
 go/__pycache__/
 bots
+__pycache__/
+*.pyc
+.pytest_cache/
