@@ -1,70 +1,162 @@
 """
-Play against the Go agent on a REAL board. Skeleton - YOU wire it up, one TODO at a time.
+Play against the Go agent on a REAL board.
 
-    cd BoardRecognition   (run from the repo root so `go` imports work:  PYTHONPATH=.. python realtime.py)
+    cd BoardRecognition
+    python realtime.py                      # camera 0, you play black, random bot
+    python realtime.py --camera 1 --human white --bot ../ac_v1.hdf5
+    python realtime.py --camera some_video.mp4 --headless     # a recorded video, no window
 
-Loop:
-    SETUP   empty board in view -> find corners/grid ONCE and keep them (do not re-detect every frame)
-    HUMAN   wait for MoveDetector to confirm a stone -> engine.apply_move
-    AGENT   engine picks a move -> show/say it ("D4") -> the human places the agent's stone for it
-            -> the camera confirms the stone is at the right point -> continue
-Things to decide: who plays black? what if the camera sees the wrong move? how does the human pass / resign?
+Keys (window must be focused):   Esc quit   p pass   r resign
+
+Order of things:
+    SETUP   empty board in view -> find the grid ONCE, keep it, remember what every point looks like empty
+    HUMAN   you put a stone down -> MoveDetector confirms it -> engine validates it -> agent answers
+    AGENT   the agent's move is printed ("D4"); you place that stone for it; the camera confirms it
+
+All the game decisions live in stones/gameloop.py (testable without a camera). This file only deals with
+the camera, the window and the keys.
 """
+import argparse
+import sys
+from pathlib import Path
+
 import cv2
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))     # repo root, for `go`
+from go.gotypes import Player
+
 import image_processing
-from stones.detect import StoneRecognition
-from stones.tracker import MoveDetector, visionToEngine, boardFromEngine
+from stones.detect import StoneRecognition, EMPTY, BLACK, WHITE
+from stones.gameloop import RealtimeGame, loadBot
 
-# from go.goboard import GameState, Move
-# from go.gotypes import Player, Point
-# from go.agent.predict import load_prediction_agent     # same agent play_local.py uses
+GRID = 19
 
 
-def setup(camera):
-    """Grab frames of the EMPTY board and lock the grid.
+def detectGrid(frame):
+    """One frame -> (points, mask) or None when the grid is not found / not 19 x 19."""
+    mask = image_processing.PreProcessImage().process(frame)
+    try:
+        _, (cols, rows), points = image_processing.BoardRecognition().process(frame, mask)
+    except Exception:
+        return None
+    if (cols, rows) != (GRID, GRID):
+        return None
+    return points, mask
 
-    Returns (points, M): intersections in photo pixels (rows, cols, 2) and the perspective matrix.
-    TODO: read a frame, run PreProcessImage + BoardRecognition.process (as board.py does), keep the result.
-    Idea: average the result over several frames, and ask the user to confirm the picture.
+
+def setup(camera, frames=15, min_good=5):
+    """Read frames of the EMPTY board, lock the grid, return (points, empty_frames).
+
+    The grid is the median over the frames that gave a 19 x 19 grid (steadier than one frame).
+    `empty_frames` are kept so StoneRecognition.calibrate() can learn what every point looks like empty.
     """
-    raise NotImplementedError("TODO setup")
+    good_points, good_frames = [], []
+    for _ in range(frames):
+        ok, frame = camera.read()
+        if not ok:
+            break
+        found = detectGrid(frame)
+        if found is not None:
+            good_points.append(found[0])
+            good_frames.append(frame)
+    if len(good_points) < min_good:
+        raise RuntimeError("setup: found a 19 x 19 grid in only %d of %d frames - is the EMPTY board fully in view?"
+                           % (len(good_points), frames))
+    return np.median(np.array(good_points), axis=0), good_frames
 
 
-def gridStillAligned(frame, points):
-    """Detect a bumped camera / moved board (otherwise every later answer is wrong).
+def gridScore(frame, points):
+    """How much dark-line pixel sits half-way between neighbouring intersections (where the grid lines run)."""
+    mask = image_processing.PreProcessImage().process(frame)
+    mask = cv2.dilate(mask, np.ones((5, 5), np.uint8))           # forgive a 1-2 pixel wobble
+    mids = np.concatenate([((points[:, :-1] + points[:, 1:]) / 2).reshape(-1, 2),
+                           ((points[:-1] + points[1:]) / 2).reshape(-1, 2)])
+    xs = np.clip(np.round(mids[:, 0]).astype(int), 0, mask.shape[1] - 1)
+    ys = np.clip(np.round(mids[:, 1]).astype(int), 0, mask.shape[0] - 1)
+    return float((mask[ys, xs] > 0).mean())
 
-    Idea: check that the stored grid lines still sit on dark line pixels in the current mask.
-    """
-    raise NotImplementedError("TODO (later)")
+
+def gridStillAligned(frame, points, baseline, keep=0.6):
+    """False when the camera or the board moved: the line score fell below `keep` x the score at setup."""
+    return gridScore(frame, points) >= keep * baseline
 
 
-def main(camera_index=0):
-    cap = cv2.VideoCapture(camera_index)
-    # Fix exposure / white balance if the camera allows it - auto exposure changes brightness when a hand
-    # enters the frame and breaks every brightness threshold:
-    #   cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1); cap.set(cv2.CAP_PROP_EXPOSURE, ...)
-    points, M = setup(cap)
+def drawOverlay(frame, points, expected, lines):
+    out = frame.copy()
+    for r in range(points.shape[0]):
+        for c in range(points.shape[1]):
+            centre = (int(round(points[r, c, 0])), int(round(points[r, c, 1])))
+            if expected[r, c] == EMPTY:
+                cv2.circle(out, centre, 2, (160, 160, 160), -1)
+            else:
+                cv2.circle(out, centre, 9, (0, 200, 0) if expected[r, c] == BLACK else (0, 200, 255), 2)
+    for i, text in enumerate(lines[-3:]):
+        cv2.putText(out, text, (12, 28 + 26 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+    return out
 
+
+def run(cap, bot, human=Player.black, headless=False, check_every=15, max_frames=None):
+    """The camera loop. Returns the RealtimeGame so a test can look at the final position."""
+    print("SETUP: keep the EMPTY board in view ...")
+    points, empty_frames = setup(cap)
     stones = StoneRecognition()
-    detector = MoveDetector()
-    # game = GameState.new_game(19); bot = load_prediction_agent(...)
+    stones.calibrate(empty_frames, points)
+    baseline = float(np.mean([gridScore(f, points) for f in empty_frames[:3]]))
+    game = RealtimeGame(bot, human=human)
+    log = ["grid locked, you play " + human.name]
+    print(log[0])
 
-    while True:
+    n = 0
+    while max_frames is None or n < max_frames:
         ok, frame = cap.read()
         if not ok:
             break
-        # observed = stones.process(frame, points)
-        # expected = boardFromEngine(game, ...)
-        # new = detector.update(observed, expected)
-        # if new is human's turn and confirmed: validate with game.is_valid_move(...), then game = game.apply_move(...)
-        # if it is the agent's turn: move = bot.select_move(game); print it; wait for the camera to confirm it
-        cv2.imshow("go", frame)
-        if cv2.waitKey(1) == 27:      # Esc
-            break
-    cap.release()
-    cv2.destroyAllWindows()
+        n += 1
+        if n % check_every == 0 and not gridStillAligned(frame, points, baseline):
+            log.append("camera or board moved - grid not aligned, press Esc and restart")
+            print(log[-1])
+        events = game.step(stones.process(frame, points))
+        for e in events:
+            print(e)
+        log += events
+        if not headless:
+            cv2.imshow("go", drawOverlay(frame, points, game.expected(), log))
+            key = cv2.waitKey(1) & 0xFF
+            if key == 27:
+                break
+            if key == ord("p"):
+                for e in game.humanPass():
+                    print(e); log.append(e)
+            if key == ord("r"):
+                for e in game.humanResign():
+                    print(e); log.append(e)
+    if not headless:
+        cv2.destroyAllWindows()
+    return game
+
+
+def openCamera(source):
+    cap = cv2.VideoCapture(int(source) if str(source).isdigit() else source)
+    if not cap.isOpened():
+        raise RuntimeError("cannot open camera/video: %s" % source)
+    # Auto exposure changes brightness when a hand enters the frame. If your camera allows it, fix it:
+    #   cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1); cap.set(cv2.CAP_PROP_EXPOSURE, <value>)
+    return cap
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--camera", default="0", help="camera index or a video file")
+    ap.add_argument("--human", choices=["black", "white"], default="black")
+    ap.add_argument("--bot", default=None, help=".hdf5 agent file (default: random legal moves)")
+    ap.add_argument("--headless", action="store_true", help="no window (for videos / tests)")
+    args = ap.parse_args(argv)
+    cap = openCamera(args.camera)
+    try:
+        run(cap, loadBot(args.bot), Player.black if args.human == "black" else Player.white, args.headless)
+    finally:
+        cap.release()
 
 
 if __name__ == "__main__":
