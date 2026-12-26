@@ -44,8 +44,9 @@ class DeepLearningAgent(Agent):
         print(h5file['model'])
         kerasutil.save_model_to_hdf5_group(self.model, h5file['model'])
 
-def load_prediction_agent(h5file):
-    model = kerasutil.load_model_from_hdf5_group(h5file['model'])
+def load_prediction_agent(h5file, custom_objects=None, compile=True):
+    model = kerasutil.load_model_from_hdf5_group(
+        h5file['model'], custom_objects=custom_objects, compile=compile)
     encoder_name = h5file['encoder'].attrs['name']
     if not isinstance(encoder_name, str):
         encoder_name = encoder_name.decode('ascii')

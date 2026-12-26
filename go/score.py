@@ -17,7 +17,7 @@ class Territory:
             elif status == 'territory_b':
                 self.num_black_territory += 1
             elif status == 'territory_w':
-                self.num_white_stones += 1
+                self.num_white_territory += 1
             elif status == 'dame':
                 self.num_dame += 1
                 self.dame_points.append(point)

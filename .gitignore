@@ -7,6 +7,9 @@ go/data/process
 checkpoints
 go/__pycache__/
 bots
+models
+go/data/alphago
+go/data/alphago_selfplay
 __pycache__/
 *.pyc
 .pytest_cache/

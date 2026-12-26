@@ -34,6 +34,7 @@ class PolicyAgent(Agent):
         board_tensor = self._encoder.encode(game_state)
         X = np.array([board_tensor])
 
+        num_moves = self._encoder.board_width * self._encoder.board_height
         if np.random.random() < self._temperature:
             # Explore random moves.
             move_probs = np.ones(num_moves) / num_moves
@@ -49,7 +50,6 @@ class PolicyAgent(Agent):
         move_probs = move_probs / np.sum(move_probs)
 
         # creates an array containing the index of every point on the board
-        num_moves = self._encoder.board_width * self._encoder.board_height
         candidates = np.arange(num_moves)
         # samples from the points on the board according to the polocy, creates a ranked list of points to try
         ranked_moves = np.random.choice(candidates, num_moves,
@@ -71,9 +71,9 @@ class PolicyAgent(Agent):
         # if fall through here, there are no reasonable moves left.
         return goboard.Move.pass_turn()
     
-    def train(self, experience, learning_rate, clipnorm, batch_size):
+    def train(self, experience, learning_rate=1e-7, clipnorm=1.0, batch_size=512):
         self._model.compile(loss='categorical_crossentropy',
-                            optimizer=SGD(lr=learning_rate, clipnorm=clipnorm))
+                            optimizer=SGD(learning_rate=learning_rate, clipnorm=clipnorm))
         
         experience_size = experience.states.shape[0]
         num_moves = self._encoder.board_width * self._encoder.board_height

@@ -238,6 +238,9 @@ class GameState():
 
         return moves
     
+    def legal_moves(self):
+        return self.legal_move()
+
     def winner(self):
         if not self.is_over():
             return None
