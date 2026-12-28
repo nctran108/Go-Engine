@@ -178,7 +178,8 @@ class StoneRecognition:
             for col in range(cols):
                 patch = self.samplePatch(image, points[row, col], r[row, col] * self.patch_ratio)
                 if patch.size == 0:
-                    raise ValueError("empty patch: intersection is outside the photo")
+                    raise ValueError("empty patch: intersection (row %d, col %d) at x=%.0f, y=%.0f is outside the photo %s"
+                                     % (row, col, points[row, col, 0], points[row, col, 1], image.shape[:2]))
                 out[row, col] = patch.astype(np.float64).mean(axis=0)
         return out.reshape(rows * cols, 3)
 

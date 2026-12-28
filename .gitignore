@@ -10,3 +10,4 @@ bots
 __pycache__/
 *.pyc
 .pytest_cache/
+BoardRecognition/data/realtime_debug/

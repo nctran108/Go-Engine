@@ -75,3 +75,40 @@ def test_survives_a_colour_and_brightness_change():
     for gain in ((0.7, 0.7, 0.7), (1.3, 1.3, 1.3), (0.85, 1.0, 1.15), (1.15, 1.0, 0.85)):   # B, G, R
         shifted = np.clip(stones.astype(float) * np.array(gain), 0, 255).astype(np.uint8)
         assert (rec.process(shifted, p_stones) != truth_board()).sum() == 0, gain
+
+
+class FakeCam:
+    def __init__(self, frame, n=20):
+        self.frames = [frame] * n
+
+    def read(self):
+        return (True, self.frames.pop()) if self.frames else (False, None)
+
+
+def test_setup_locks_the_grid_on_the_empty_frame():
+    import realtime
+    points, frames, bright = realtime.setup(FakeCam(load("empty.png")))
+    assert points.shape == (19, 19, 2) and bright and len(frames) >= 5
+    assert realtime.gridInsideFrame(points, frames[0].shape)
+
+
+def test_setup_explains_a_board_that_is_cut_off(tmp_path):
+    """Board partly outside the picture (bottom rows cropped away): setup must fail with a clear message."""
+    import realtime
+    cut = load("empty.png")[:560].copy()          # the grid continues below row 560
+    with pytest.raises(RuntimeError) as err:
+        realtime.setup(FakeCam(cut))
+    assert "setup_debug.png" in str(err.value) and ("OUTSIDE" in str(err.value) or "no grid found" in str(err.value))
+
+
+def test_setup_rejects_a_grid_that_sticks_out_of_the_picture(monkeypatch):
+    """The reported crash: a 19 x 19 grid was found but some intersections lie outside the frame."""
+    import realtime
+    empty = load("empty.png")
+    good = image_processing.findGrid(empty)[2]
+    bad = good.copy()
+    bad[18, :, 1] += 400                         # bottom row pushed below the picture (height 900)
+    monkeypatch.setattr(realtime, "detectGrid", lambda frame: (bad, True))
+    with pytest.raises(RuntimeError) as err:
+        realtime.setup(FakeCam(empty))
+    assert "partly OUTSIDE the picture: 15" in str(err.value)

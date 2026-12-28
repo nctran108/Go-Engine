@@ -47,6 +47,31 @@ def detectGrid(frame):
     return points, bright
 
 
+def gridInsideFrame(points, shape, margin=10):
+    """True when every intersection (and a little room around it) lies inside the picture."""
+    h, w = shape[:2]
+    return bool((points[..., 0] >= margin).all() and (points[..., 0] <= w - 1 - margin).all()
+                and (points[..., 1] >= margin).all() and (points[..., 1] <= h - 1 - margin).all())
+
+
+def saveSetupDebug(frame, points, note):
+    """Draw what the detector found (if anything) on the last frame -> data/realtime_debug/setup_debug.png."""
+    out = frame.copy()
+    if points is not None:
+        h, w = out.shape[:2]
+        for p in points.reshape(-1, 2):
+            x, y = int(round(p[0])), int(round(p[1]))
+            inside = 0 <= x < w and 0 <= y < h
+            if inside:
+                cv2.circle(out, (x, y), 4, (0, 0, 255), -1)
+    cv2.putText(out, note, (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
+    folder = Path(__file__).resolve().parent / "data" / "realtime_debug"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "setup_debug.png"
+    cv2.imwrite(str(path), out)
+    return path
+
+
 def setup(camera, frames=15, min_good=5):
     """Read frames of the EMPTY board, lock the grid, return (points, empty_frames, bright_lines).
 
@@ -54,18 +79,33 @@ def setup(camera, frames=15, min_good=5):
     `empty_frames` are kept so StoneRecognition.calibrate() can learn what every point looks like empty.
     """
     good_points, good_frames, polarity = [], [], []
+    none_found = outside = read = 0
+    last_frame, last_points = None, None
     for _ in range(frames):
         ok, frame = camera.read()
         if not ok:
             break
+        read += 1
+        last_frame = frame
         found = detectGrid(frame)
-        if found is not None:
+        if found is None:
+            none_found += 1
+        elif not gridInsideFrame(found[0], frame.shape):
+            outside += 1                      # a 19 x 19 grid, but part of it is outside the picture: wrong or cut off
+            last_points = found[0]
+        else:
             good_points.append(found[0])
             good_frames.append(frame)
             polarity.append(found[1])
+    if read == 0:
+        raise RuntimeError("setup: the camera gave no frames")
     if len(good_points) < min_good:
-        raise RuntimeError("setup: found a 19 x 19 grid in only %d of %d frames - is the EMPTY board fully in view?"
-                           % (len(good_points), frames))
+        path = saveSetupDebug(last_frame, last_points,
+                              "no grid: %d  grid outside picture: %d  of %d frames" % (none_found, outside, read))
+        raise RuntimeError(
+            "setup: usable 19 x 19 grid in only %d of %d frames (no grid found: %d, grid partly OUTSIDE the picture: %d).\n"
+            "Is the whole EMPTY board in view, with all four edges inside the picture, and well lit?\n"
+            "Look at %s to see what the detector saw." % (len(good_points), read, none_found, outside, path))
     bright = sum(polarity) > len(polarity) / 2          # majority vote: light lines on dark wood?
     return np.median(np.array(good_points), axis=0), good_frames, bright
 
