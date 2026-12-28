@@ -73,12 +73,54 @@ def saveSetupDebug(frame, points, note):
     return path
 
 
+def warmUp(camera, min_frames=10, max_frames=120, tol=0.01):
+    """Read and throw away frames while the camera settles (auto exposure / white balance move the brightness
+    for the first second or two). Stops when the mean brightness of the last 8 frames varies by less than `tol`."""
+    means = []
+    for _ in range(max_frames):
+        ok, frame = camera.read()
+        if not ok:
+            break
+        means.append(float(frame.mean()))
+        if len(means) >= max(min_frames, 8):
+            last = means[-8:]
+            if (max(last) - min(last)) < tol * max(np.mean(last), 1.0):
+                break
+    return len(means)
+
+
+def frameDrift(ref, frame):
+    """How did `frame` change against the reference frame? -> (dx, dy, brightness_ratio, confidence)
+
+    dx, dy : image shift in pixels (phase correlation; about 0 when the camera and board did not move)
+    brightness_ratio : mean brightness now / then (about 1.0 when the light and exposure did not change)
+    """
+    scale = 320.0 / ref.shape[1]
+    small = lambda im: cv2.resize(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), None, fx=scale, fy=scale).astype(np.float32)
+    a, b = small(ref), small(frame)
+    (dx, dy), conf = cv2.phaseCorrelate(a, b)
+    return dx / scale, dy / scale, float(b.mean() / max(a.mean(), 1e-6)), float(conf)
+
+
+def driftMessage(ref, frame):
+    dx, dy, ratio, conf = frameDrift(ref, frame)
+    parts = []
+    if abs(dx) > 3 or abs(dy) > 3:
+        parts.append("the image shifted by dx=%.0f dy=%.0f px (camera or board moved)" % (dx, dy))
+    if abs(ratio - 1) > 0.08:
+        parts.append("brightness is x%.2f compared with setup (light or auto-exposure changed)" % ratio)
+    if not parts:
+        parts.append("no clear shift (dx=%.0f dy=%.0f) and brightness x%.2f - a hand or an object over the board?" % (dx, dy, ratio))
+    return "; ".join(parts)
+
+
 def setup(camera, frames=15, min_good=5):
     """Read frames of the EMPTY board, lock the grid, return (points, empty_frames, bright_lines).
 
     The grid is the median over the frames that gave a 19 x 19 grid (steadier than one frame).
     `empty_frames` are kept so StoneRecognition.calibrate() can learn what every point looks like empty.
     """
+    warmUp(camera)
     good_points, good_frames, polarity = [], [], []
     none_found = outside = read = 0
     last_frame, last_points = None, None
@@ -204,14 +246,21 @@ def run(cap, bot, human=Player.black, headless=False, check_every=15, max_frames
     print(log[0])
 
     n = 0
+    reported = 0
     while max_frames is None or n < max_frames:
         ok, frame = cap.read()
         if not ok:
             break
         n += 1
         if n % check_every == 0 and not gridStillAligned(frame, points, baseline, bright):
-            log.append("camera or board moved - grid not aligned, press Esc and restart")
-            print(log[-1])
+            why = driftMessage(empty_frames[-1], frame)
+            log.append("grid not aligned: " + why)
+            if reported < 3 or n % (check_every * 10) == 0:     # do not flood the terminal
+                print(log[-1])
+            if reported < 2:                                    # save evidence the first two times
+                reported += 1
+                print("  saved", saveSnapshot(frame, points, stones.process(frame, points), stones.features_),
+                      "- send me the live_*.png / .txt files")
         observed = stones.process(frame, points)
         events = game.step(observed)
         for e in events:

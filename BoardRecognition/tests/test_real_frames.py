@@ -78,7 +78,7 @@ def test_survives_a_colour_and_brightness_change():
 
 
 class FakeCam:
-    def __init__(self, frame, n=20):
+    def __init__(self, frame, n=40):          # the first ~10 are used by warmUp()
         self.frames = [frame] * n
 
     def read(self):
@@ -171,3 +171,44 @@ def test_live_loop_says_why_a_frame_with_many_stones_is_not_a_move(capsys):
     out = capsys.readouterr().out
     assert (game.expected() != EMPTY).sum() == 0
     assert "[info]" in out and "points differ from the expected board" in out and "HUMAN plays" not in out
+
+
+def test_frame_drift_tells_a_shift_from_a_brightness_change():
+    import realtime
+    ref = load("empty.png")
+    dx, dy, ratio, _ = realtime.frameDrift(ref, np.roll(ref, 24, axis=1))
+    assert abs(dx - 24) < 4 and abs(dy) < 4 and abs(ratio - 1) < 0.03
+    dx, dy, ratio, _ = realtime.frameDrift(ref, (ref * 0.6).astype(np.uint8))
+    assert abs(dx) < 3 and abs(dy) < 3 and 0.55 < ratio < 0.65
+    assert "shifted" in realtime.driftMessage(ref, np.roll(ref, 24, axis=1))
+    assert "brightness" in realtime.driftMessage(ref, (ref * 0.6).astype(np.uint8))
+
+
+def test_live_loop_explains_and_saves_evidence_when_the_view_moves(capsys, monkeypatch, tmp_path):
+    import realtime
+    from go.gotypes import Player
+    saved = []
+    monkeypatch.setattr(realtime, "saveSnapshot", lambda *a: saved.append(1) or tmp_path / "live_x.png")
+
+    class Bot:
+        def select_move(self, game_state):
+            raise AssertionError("no move expected")
+
+    empty = load("empty.png")
+    cam = FakeCam(empty, 0)
+    cam.frames = [np.roll(empty, 30, axis=1)] * 40 + [empty] * 40       # setup sees the empty board, then the view shifts
+    realtime.run(cam, Bot(), Player.black, headless=True, check_every=5)
+    out = capsys.readouterr().out
+    assert "grid not aligned" in out and "image shifted" in out and len(saved) == 2
+
+
+def test_warmup_waits_for_the_brightness_to_settle():
+    import realtime
+    empty = load("empty.png")
+    dark = (empty * 0.5).astype(np.uint8)
+    cam = FakeCam(empty, 0)
+    ramp = [dark] * 5 + [(empty * (0.5 + 0.05 * i)).astype(np.uint8) for i in range(10)]   # opening: dark, then brighter
+    cam.frames = list(reversed(ramp + [empty] * 30))
+    used = realtime.warmUp(cam)
+    assert used >= 17            # not before the ramp has finished and 8 steady frames passed
+    assert len(cam.frames) == 45 - used
