@@ -29,7 +29,7 @@ from go.gotypes import Player
 
 import image_processing
 from stones.detect import StoneRecognition, PRESETS, EMPTY, BLACK, WHITE
-from stones.gameloop import RealtimeGame, loadBot, AGENT_TYPES
+from stones.gameloop import RealtimeGame, loadBot, AGENT_TYPES, AGENT_WAIT
 
 GRID = 19
 
@@ -290,7 +290,11 @@ def run(cap, bot, human=Player.black, headless=False, check_every=15, max_frames
             print(e)
         log += events
         expected = game.expected()
-        note = diagnose(observed, expected, game.detector, getattr(stones, "features_", None), stones)
+        if game.phase == AGENT_WAIT:                            # the engine is ahead of the board: that is expected
+            r, c, _ = game.pending
+            note = "waiting for the agent's stone: place it at row %d col %d (the dot with the ring)" % (r, c)
+        else:
+            note = diagnose(observed, expected, game.detector, getattr(stones, "features_", None), stones)
         if note and not events and n % diag_every == 0:         # why nothing was reported (throttled)
             print("  [info] " + note)
             if "differ from the expected board" in note:

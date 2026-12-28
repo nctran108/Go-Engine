@@ -25,15 +25,16 @@ EMPTY, BLACK, WHITE = 0, 1, 2
 #   gold_on_dark : data/empty.png + data/stones.png (dark maroon wood, black stones about as bright as the wood)
 #   light_wood   : data/Zrzut ekranu ... .png        (tan wood, white stones about as bright as the wood)
 PRESETS = {
-    "gold_on_dark": dict(t_ref_bright=1.8, t_ref_chroma=0.75, t_ref_split=1.35),
-    "light_wood":   dict(t_ref_bright=1.35, t_ref_chroma=0.12, t_ref_split=0.6),
+    "gold_on_dark": dict(t_ref_bright=1.8, t_ref_chroma=0.75, t_ref_split=1.35, t_ref_dark=0.65, t_ref_dark_chroma=0.40),
+    "light_wood":   dict(t_ref_bright=1.35, t_ref_chroma=0.12, t_ref_split=0.6, t_ref_dark=0.0),
 }
 SYMBOLS = {EMPTY: ".", BLACK: "X", WHITE: "O"}   # for printing the board in the terminal
 
 
 class StoneRecognition:
     def __init__(self, patch_ratio=0.35, t_black=0.2, t_white_gray=0.8, t_white_spread=1.0,
-                 t_ref_black=0.5, t_ref_bright=1.8, t_ref_chroma=0.75, t_ref_split=1.35):
+                 t_ref_black=0.5, t_ref_bright=1.8, t_ref_chroma=0.75, t_ref_split=1.35,
+                 t_ref_dark=0.65, t_ref_dark_chroma=0.40):
         # Radius of the sampling circle as a fraction of the local cell size.
         # A stone covers about 0.45 of a cell radius-wise, so 0.35 stays INSIDE the stone
         # and does not touch the grid lines or the neighbours. Tune it!
@@ -55,6 +56,11 @@ class StoneRecognition:
         self.t_ref_bright = t_ref_bright    # ratio above this      -> WHITE (much brighter than empty)
         self.t_ref_chroma = t_ref_chroma    # chroma above this     -> a stone is there (its colour differs from the wood)
         self.t_ref_split = t_ref_split      # ...and then: ratio below this -> BLACK, otherwise WHITE
+        # A black stone in dim light (webcam) is only ~2x darker than dark wood: ratio 0.48-0.55, not < 0.5.
+        # What still tells it from wood is its COLOUR change (chroma 0.44-0.55; empty wood stays <= 0.36).
+        # So: "fairly dark AND colour changed" -> BLACK.  t_ref_dark = 0 switches this rule off.
+        self.t_ref_dark = t_ref_dark
+        self.t_ref_dark_chroma = t_ref_dark_chroma
 
     # ------------------------------------------------------------------ step 1
     def spacing(self, points):
@@ -225,7 +231,8 @@ class StoneRecognition:
     def classifyChange(self, ratio, chroma):
         """ratio, chroma (length rows*cols) -> labels, same style as classify()."""
         # a stone is there if it is much darker, much brighter, or simply a different colour than the wood
-        stone = (ratio < self.t_ref_black) | (ratio > self.t_ref_bright) | (chroma > self.t_ref_chroma)
+        dim_black = (ratio < self.t_ref_dark) & (chroma > self.t_ref_dark_chroma)
+        stone = (ratio < self.t_ref_black) | (ratio > self.t_ref_bright) | (chroma > self.t_ref_chroma) | dim_black
         # its colour: very dark -> black, very bright -> white, in between decided by t_ref_split
         white = stone & (ratio >= self.t_ref_black) & ((ratio > self.t_ref_bright) | (ratio >= self.t_ref_split))
         black = stone & ~white
