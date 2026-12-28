@@ -19,12 +19,21 @@ import numpy as np
 import cv2
 
 EMPTY, BLACK, WHITE = 0, 1, 2
+
+# Board-specific numbers for the empty-board reference rule (see StoneRecognition.classifyChange).
+# Use as  StoneRecognition(**PRESETS["light_wood"]).  Measured on the photos in data/, not universal:
+#   gold_on_dark : data/empty.png + data/stones.png (dark maroon wood, black stones about as bright as the wood)
+#   light_wood   : data/Zrzut ekranu ... .png        (tan wood, white stones about as bright as the wood)
+PRESETS = {
+    "gold_on_dark": dict(t_ref_bright=1.8, t_ref_chroma=0.75, t_ref_split=1.35),
+    "light_wood":   dict(t_ref_bright=1.35, t_ref_chroma=0.12, t_ref_split=0.6),
+}
 SYMBOLS = {EMPTY: ".", BLACK: "X", WHITE: "O"}   # for printing the board in the terminal
 
 
 class StoneRecognition:
     def __init__(self, patch_ratio=0.35, t_black=0.2, t_white_gray=0.8, t_white_spread=1.0,
-                 t_ref_black=0.5, t_ref_bright=1.35, t_ref_chroma=0.12):
+                 t_ref_black=0.5, t_ref_bright=1.8, t_ref_chroma=0.75, t_ref_split=1.35):
         # Radius of the sampling circle as a fraction of the local cell size.
         # A stone covers about 0.45 of a cell radius-wise, so 0.35 stays INSIDE the stone
         # and does not touch the grid lines or the neighbours. Tune it!
@@ -42,9 +51,10 @@ class StoneRecognition:
 
         # Empty-board reference (see calibrate()). None -> process() falls back to the old rule.
         self.reference = None    # (rows*cols, 3) mean B, G, R of every point on the EMPTY board
-        self.t_ref_black = t_ref_black      # ratio below this      -> BLACK
+        self.t_ref_black = t_ref_black      # ratio below this      -> BLACK (much darker than empty)
         self.t_ref_bright = t_ref_bright    # ratio above this      -> WHITE (much brighter than empty)
-        self.t_ref_chroma = t_ref_chroma    # chroma change above   -> WHITE (colour lost, same brightness)
+        self.t_ref_chroma = t_ref_chroma    # chroma above this     -> a stone is there (its colour differs from the wood)
+        self.t_ref_split = t_ref_split      # ...and then: ratio below this -> BLACK, otherwise WHITE
 
     # ------------------------------------------------------------------ step 1
     def spacing(self, points):
@@ -198,8 +208,12 @@ class StoneRecognition:
                  tan wood has the same brightness but loses its colour).
         """
         ref = self.reference
-        gray_now, gray_ref = self._gray(now), self._gray(ref)
         eps = 1e-6
+        # Cancel a global COLOUR cast (white balance / a different lamp between the empty shot and now):
+        # divide every channel by its median change over the whole board. Most points are empty, so the
+        # median is the change of the wood. Without this, a colour change makes every point look like a stone.
+        now = now / (np.median(now / (ref + eps), axis=0) + eps)
+        gray_now, gray_ref = self._gray(now), self._gray(ref)
         ratio = gray_now / (gray_ref + eps)
         ratio = ratio / (np.median(ratio) + eps)
         colour_now = now / (gray_now[:, None] + eps)
@@ -209,8 +223,11 @@ class StoneRecognition:
 
     def classifyChange(self, ratio, chroma):
         """ratio, chroma (length rows*cols) -> labels, same style as classify()."""
-        black = ratio < self.t_ref_black
-        white = ~black & ((ratio > self.t_ref_bright) | (chroma > self.t_ref_chroma))
+        # a stone is there if it is much darker, much brighter, or simply a different colour than the wood
+        stone = (ratio < self.t_ref_black) | (ratio > self.t_ref_bright) | (chroma > self.t_ref_chroma)
+        # its colour: very dark -> black, very bright -> white, in between decided by t_ref_split
+        white = stone & (ratio >= self.t_ref_black) & ((ratio > self.t_ref_bright) | (ratio >= self.t_ref_split))
+        black = stone & ~white
         labels = np.full(len(ratio), EMPTY)
         labels[black] = BLACK
         labels[white] = WHITE

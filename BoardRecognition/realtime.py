@@ -3,7 +3,7 @@ Play against the Go agent on a REAL board.
 
     cd BoardRecognition
     python realtime.py                      # camera 0, you play black, random bot
-    python realtime.py --camera 1 --human white --bot ../ac_v1.hdf5
+    python realtime.py --camera 1 --human white --bot ../ac_v1.hdf5 --preset light_wood
     python realtime.py --camera some_video.mp4 --headless     # a recorded video, no window
 
 Keys (window must be focused):   Esc quit   p pass   r resign
@@ -27,31 +27,33 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))     # repo root, fo
 from go.gotypes import Player
 
 import image_processing
-from stones.detect import StoneRecognition, EMPTY, BLACK, WHITE
+from stones.detect import StoneRecognition, PRESETS, EMPTY, BLACK, WHITE
 from stones.gameloop import RealtimeGame, loadBot
 
 GRID = 19
 
 
 def detectGrid(frame):
-    """One frame -> (points, mask) or None when the grid is not found / not 19 x 19."""
-    mask = image_processing.PreProcessImage().process(frame)
+    """One frame -> (points, bright_lines) or None when the grid is not found / not 19 x 19.
+
+    Works for dark lines on light wood AND light (gold) lines on dark wood (image_processing.findGrid).
+    """
     try:
-        _, (cols, rows), points = image_processing.BoardRecognition().process(frame, mask)
-    except Exception:
+        _, (cols, rows), points, _, bright = image_processing.findGrid(frame)
+    except RuntimeError:
         return None
     if (cols, rows) != (GRID, GRID):
         return None
-    return points, mask
+    return points, bright
 
 
 def setup(camera, frames=15, min_good=5):
-    """Read frames of the EMPTY board, lock the grid, return (points, empty_frames).
+    """Read frames of the EMPTY board, lock the grid, return (points, empty_frames, bright_lines).
 
     The grid is the median over the frames that gave a 19 x 19 grid (steadier than one frame).
     `empty_frames` are kept so StoneRecognition.calibrate() can learn what every point looks like empty.
     """
-    good_points, good_frames = [], []
+    good_points, good_frames, polarity = [], [], []
     for _ in range(frames):
         ok, frame = camera.read()
         if not ok:
@@ -60,15 +62,17 @@ def setup(camera, frames=15, min_good=5):
         if found is not None:
             good_points.append(found[0])
             good_frames.append(frame)
+            polarity.append(found[1])
     if len(good_points) < min_good:
         raise RuntimeError("setup: found a 19 x 19 grid in only %d of %d frames - is the EMPTY board fully in view?"
                            % (len(good_points), frames))
-    return np.median(np.array(good_points), axis=0), good_frames
+    bright = sum(polarity) > len(polarity) / 2          # majority vote: light lines on dark wood?
+    return np.median(np.array(good_points), axis=0), good_frames, bright
 
 
-def gridScore(frame, points):
-    """How much dark-line pixel sits half-way between neighbouring intersections (where the grid lines run)."""
-    mask = image_processing.PreProcessImage().process(frame)
+def gridScore(frame, points, bright=False):
+    """How much line pixel sits half-way between neighbouring intersections (where the grid lines run)."""
+    mask = image_processing.PreProcessImage(bright_lines=bright).process(frame)
     mask = cv2.dilate(mask, np.ones((5, 5), np.uint8))           # forgive a 1-2 pixel wobble
     mids = np.concatenate([((points[:, :-1] + points[:, 1:]) / 2).reshape(-1, 2),
                            ((points[:-1] + points[1:]) / 2).reshape(-1, 2)])
@@ -77,9 +81,9 @@ def gridScore(frame, points):
     return float((mask[ys, xs] > 0).mean())
 
 
-def gridStillAligned(frame, points, baseline, keep=0.6):
+def gridStillAligned(frame, points, baseline, bright=False, keep=0.6):
     """False when the camera or the board moved: the line score fell below `keep` x the score at setup."""
-    return gridScore(frame, points) >= keep * baseline
+    return gridScore(frame, points, bright) >= keep * baseline
 
 
 def drawOverlay(frame, points, expected, lines):
@@ -96,13 +100,15 @@ def drawOverlay(frame, points, expected, lines):
     return out
 
 
-def run(cap, bot, human=Player.black, headless=False, check_every=15, max_frames=None):
-    """The camera loop. Returns the RealtimeGame so a test can look at the final position."""
+def run(cap, bot, human=Player.black, headless=False, check_every=15, max_frames=None, stones=None):
+    """The camera loop. Returns the RealtimeGame so a test can look at the final position.
+
+    `stones` is a StoneRecognition; default = the "gold_on_dark" board numbers (see stones/detect.py PRESETS)."""
     print("SETUP: keep the EMPTY board in view ...")
-    points, empty_frames = setup(cap)
-    stones = StoneRecognition()
+    points, empty_frames, bright = setup(cap)
+    stones = stones or StoneRecognition()
     stones.calibrate(empty_frames, points)
-    baseline = float(np.mean([gridScore(f, points) for f in empty_frames[:3]]))
+    baseline = float(np.mean([gridScore(f, points, bright) for f in empty_frames[:3]]))
     game = RealtimeGame(bot, human=human)
     log = ["grid locked, you play " + human.name]
     print(log[0])
@@ -113,7 +119,7 @@ def run(cap, bot, human=Player.black, headless=False, check_every=15, max_frames
         if not ok:
             break
         n += 1
-        if n % check_every == 0 and not gridStillAligned(frame, points, baseline):
+        if n % check_every == 0 and not gridStillAligned(frame, points, baseline, bright):
             log.append("camera or board moved - grid not aligned, press Esc and restart")
             print(log[-1])
         events = game.step(stones.process(frame, points))
@@ -150,11 +156,14 @@ def main(argv=None):
     ap.add_argument("--camera", default="0", help="camera index or a video file")
     ap.add_argument("--human", choices=["black", "white"], default="black")
     ap.add_argument("--bot", default=None, help=".hdf5 agent file (default: random legal moves)")
+    ap.add_argument("--preset", choices=sorted(PRESETS), default="gold_on_dark",
+                    help="thresholds for your board (see PRESETS in stones/detect.py)")
     ap.add_argument("--headless", action="store_true", help="no window (for videos / tests)")
     args = ap.parse_args(argv)
     cap = openCamera(args.camera)
     try:
-        run(cap, loadBot(args.bot), Player.black if args.human == "black" else Player.white, args.headless)
+        run(cap, loadBot(args.bot), Player.black if args.human == "black" else Player.white, args.headless,
+            stones=StoneRecognition(**PRESETS[args.preset]))
     finally:
         cap.release()
 

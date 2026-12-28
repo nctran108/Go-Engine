@@ -6,7 +6,7 @@ import json
 import numpy as np
 import pytest
 
-from stones.detect import StoneRecognition, EMPTY, BLACK, WHITE
+from stones.detect import StoneRecognition, PRESETS, EMPTY, BLACK, WHITE
 
 
 def synthetic_board(rows=5, cols=5, spacing=40, stones=True):
@@ -45,7 +45,7 @@ def test_synthetic_board_with_empty_reference():
     """Same board, but calibrate() first on the EMPTY board: every point is compared with its own empty value."""
     empty, pts = synthetic_board(stones=False)
     img, _ = synthetic_board()
-    rec = StoneRecognition()
+    rec = StoneRecognition(**PRESETS["light_wood"])      # tan wood: the white disc is about as bright as the wood
     rec.calibrate(empty, pts)
     board = rec.process(img, pts)
     assert board[1, 1] == BLACK
