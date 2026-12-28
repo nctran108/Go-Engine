@@ -8,10 +8,8 @@ def main(path="./data/11.png"):
     if image is None:
         raise FileNotFoundError(path)
 
-    mask = image_processing.PreProcessImage().process(image)
-
-    board = image_processing.BoardRecognition()
-    corners, (cols, rows), points = board.process(image, mask)
+    corners, (cols, rows), points, mask, bright = image_processing.findGrid(image)
+    print("lines are", "LIGHT on dark wood" if bright else "dark on light wood")
 
     print("corners (tl, tr, br, bl):", corners.round(1).tolist())
     print(f"board size: {cols} x {rows}")

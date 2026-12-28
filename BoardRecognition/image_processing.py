@@ -9,12 +9,15 @@ class PreProcessImage:
     Pictures: data/explain/1_histogram_equalization.png ... 4_why_it_matters.png
     """
 
-    def __init__(self, clahe_clip=2.0, threshold_c=7):
+    def __init__(self, clahe_clip=2.0, threshold_c=7, bright_lines=False):
         # CLAHE = contrast boost done separately in each of 8 x 8 tiles of the photo.
         # clipLimit stops it from over-boosting flat areas (cloth, plain wood) into noise.
         self.clahe = cv2.createCLAHE(clipLimit=clahe_clip, tileGridSize=(8, 8))
         # How much darker than its neighbourhood a pixel must be to count as "line".
         self.threshold_c = threshold_c
+        # False: dark lines on light wood (the original case).  True: LIGHT lines on dark wood (gold lines on a
+        # dark board): keep pixels brighter than their neighbourhood instead of darker.
+        self.bright_lines = bright_lines
 
     def process(self, image):
         # (1) Colour is not needed to find lines -> grayscale (one brightness value per pixel).
@@ -34,8 +37,13 @@ class PreProcessImage:
         #     THRESH_BINARY_INV = dark lines become WHITE in the mask (OpenCV likes white objects).
         h, w = gray.shape
         block = max(15, (min(h, w) // 40) | 1)  # block size grows with the photo; "| 1" makes it odd (required)
-        mask = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C,
-                                     cv2.THRESH_BINARY_INV, block, self.threshold_c)
+        if self.bright_lines:
+            # light lines: pixel BRIGHTER than the local average by threshold_c -> white
+            mask = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C,
+                                         cv2.THRESH_BINARY, block, -self.threshold_c)
+        else:
+            mask = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C,
+                                         cv2.THRESH_BINARY_INV, block, self.threshold_c)
         utils.writeImage(mask, "line_mask.png")
         return mask
 
@@ -318,6 +326,26 @@ class BoardRecognition:
         points = self.intersections()       # step 4
         utils.writeImageWithGrid(image, self.corners, points, self.size, "detected grid.png")
         return self.corners, self.size, points
+
+
+def findGrid(image, sizes=BoardRecognition.STANDARD_SIZES):
+    """Find the grid whichever way round the lines are: dark on light wood, or light on dark wood.
+
+    Tries the dark-lines mask first (the original case), then the bright-lines mask. A result only counts if
+    the board size is a standard one (9, 13, 19) - the wrong polarity sometimes "finds" a 24 x 25 grid in noise.
+    Returns (corners, (cols, rows), points, mask, bright_lines).
+    """
+    for bright in (False, True):
+        mask = PreProcessImage(bright_lines=bright).process(image)
+        try:
+            corners, size, points = BoardRecognition().process(image, mask)
+        except (RuntimeError, ValueError, ZeroDivisionError, np.linalg.LinAlgError, cv2.error):
+            # "no grid", or a degenerate detection (collinear corners -> singular perspective matrix, ...):
+            # a bad frame must never crash the caller, it just means "not found with this polarity"
+            continue
+        if size[0] in sizes and size[1] in sizes:
+            return corners, size, points, mask, bright
+    raise RuntimeError("Could not find a standard grid (dark or light lines) in the image")
 
 
 class PieceRecognition:
