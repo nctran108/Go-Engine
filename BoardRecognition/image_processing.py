@@ -339,7 +339,9 @@ def findGrid(image, sizes=BoardRecognition.STANDARD_SIZES):
         mask = PreProcessImage(bright_lines=bright).process(image)
         try:
             corners, size, points = BoardRecognition().process(image, mask)
-        except RuntimeError:
+        except (RuntimeError, ValueError, ZeroDivisionError, np.linalg.LinAlgError, cv2.error):
+            # "no grid", or a degenerate detection (collinear corners -> singular perspective matrix, ...):
+            # a bad frame must never crash the caller, it just means "not found with this polarity"
             continue
         if size[0] in sizes and size[1] in sizes:
             return corners, size, points, mask, bright

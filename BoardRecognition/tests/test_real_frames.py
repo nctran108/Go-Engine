@@ -112,3 +112,31 @@ def test_setup_rejects_a_grid_that_sticks_out_of_the_picture(monkeypatch):
     with pytest.raises(RuntimeError) as err:
         realtime.setup(FakeCam(empty))
     assert "partly OUTSIDE the picture: 15" in str(err.value)
+
+
+def test_findgrid_survives_a_partial_view_that_gives_degenerate_corners():
+    """Regression: this crop of the empty board (part of the board in view) crashed with
+    numpy.linalg.LinAlgError: Singular matrix. A bad frame must give RuntimeError ("not found"), not a crash."""
+    crop = load("empty.png")[27:27 + 499, 228:228 + 1168]
+    try:
+        image_processing.findGrid(crop)
+    except RuntimeError:
+        pass
+
+
+def test_findgrid_treats_a_detector_crash_as_not_found(monkeypatch):
+    def boom(self, image, mask):
+        raise np.linalg.LinAlgError("Singular matrix")
+    monkeypatch.setattr(image_processing.BoardRecognition, "process", boom)
+    with pytest.raises(RuntimeError):
+        image_processing.findGrid(load("empty.png"))
+
+
+def test_setup_skips_frames_where_the_detector_crashes_and_explains(monkeypatch):
+    import realtime
+    def boom(self, image, mask):
+        raise np.linalg.LinAlgError("Singular matrix")
+    monkeypatch.setattr(image_processing.BoardRecognition, "process", boom)
+    with pytest.raises(RuntimeError) as err:
+        realtime.setup(FakeCam(load("empty.png")))
+    assert "no grid found: 15" in str(err.value)

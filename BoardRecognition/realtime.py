@@ -206,6 +206,9 @@ def main(argv=None):
     try:
         run(cap, loadBot(args.bot, args.agent_type), Player.black if args.human == "black" else Player.white, args.headless,
             stones=StoneRecognition(**PRESETS[args.preset]))
+    except RuntimeError as err:                 # setup problems: print the explanation, not a traceback
+        print("\n" + str(err))
+        sys.exit(1)
     finally:
         cap.release()
 
