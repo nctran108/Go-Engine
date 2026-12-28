@@ -1,0 +1,77 @@
+"""Real photos of the user's gold-on-dark board: data/empty.png (empty) and data/stones.png (9 stones).
+
+The two shots were taken from different positions and in different light, so this checks the whole chain:
+grid detection with light lines, the empty-board reference, colour-cast cancellation and the stone rule.
+Run:  cd BoardRecognition && python -m pytest tests -q
+"""
+import json
+import os
+import sys
+
+import numpy as np
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DATA = os.path.join(HERE, "..", "data")
+sys.path.insert(0, os.path.join(HERE, ".."))
+
+cv2 = pytest.importorskip("cv2")
+import image_processing
+from stones.detect import StoneRecognition, EMPTY, BLACK, WHITE
+
+
+def load(name):
+    img = cv2.imread(os.path.join(DATA, name))
+    if img is None:
+        pytest.skip("missing " + name)
+    return img
+
+
+def truth_board():
+    t = json.load(open(os.path.join(DATA, "ground_truth", "stones.json")))
+    board = np.zeros((19, 19), int)
+    for r, c in t["black"]:
+        board[r, c] = BLACK
+    for r, c in t["white"]:
+        board[r, c] = WHITE
+    return board
+
+
+def test_grid_found_with_light_lines():
+    for name in ("empty.png", "stones.png"):
+        _, size, points, _, bright = image_processing.findGrid(load(name))
+        assert size == (19, 19) and bright and points.shape == (19, 19, 2)
+
+
+def test_truth_file_sits_on_the_stones():
+    """Guards the 0-based counting: every stone in the file must be dark/bright, every other point must not."""
+    img, truth = load("stones.png"), truth_board()
+    points = image_processing.findGrid(img)[2]
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(float)
+    at = lambda r, c: gray[int(round(points[r, c, 1])), int(round(points[r, c, 0]))]
+    assert all(at(r, c) < 70 for r, c in np.argwhere(truth == BLACK))
+    assert all(at(r, c) > 140 for r, c in np.argwhere(truth == WHITE))
+
+
+def test_stones_against_ground_truth_with_empty_reference():
+    empty, stones = load("empty.png"), load("stones.png")
+    p_empty = image_processing.findGrid(empty)[2]
+    p_stones = image_processing.findGrid(stones)[2]
+    rec = StoneRecognition()                     # default numbers = gold_on_dark preset
+    rec.calibrate(empty, p_empty)
+    board = rec.process(stones, p_stones)
+    truth = truth_board()
+    wrong = np.argwhere(board != truth)
+    assert len(wrong) == 0, "wrong points (row, col): %s" % wrong.tolist()
+    assert (board == EMPTY).sum() == 361 - 9
+
+
+def test_survives_a_colour_and_brightness_change():
+    empty, stones = load("empty.png"), load("stones.png")
+    p_empty = image_processing.findGrid(empty)[2]
+    p_stones = image_processing.findGrid(stones)[2]
+    rec = StoneRecognition()
+    rec.calibrate(empty, p_empty)
+    for gain in ((0.7, 0.7, 0.7), (1.3, 1.3, 1.3), (0.85, 1.0, 1.15), (1.15, 1.0, 0.85)):   # B, G, R
+        shifted = np.clip(stones.astype(float) * np.array(gain), 0, 255).astype(np.uint8)
+        assert (rec.process(shifted, p_stones) != truth_board()).sum() == 0, gain
