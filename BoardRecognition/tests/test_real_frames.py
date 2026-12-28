@@ -140,3 +140,34 @@ def test_setup_skips_frames_where_the_detector_crashes_and_explains(monkeypatch)
     with pytest.raises(RuntimeError) as err:
         realtime.setup(FakeCam(load("empty.png")))
     assert "no grid found: 15" in str(err.value)
+
+
+def test_diagnose_explains_why_nothing_was_reported():
+    import realtime
+    from stones.tracker import MoveDetector
+    det = MoveDetector()
+    expected = np.zeros((19, 19), int)
+    assert realtime.diagnose(expected, expected, det) is None
+    one = expected.copy(); one[3, 3] = WHITE
+    assert "white stone at row 3 col 3" in realtime.diagnose(one, expected, det)
+    many = expected.copy(); many[:3, :3] = BLACK
+    assert "hand in view" in realtime.diagnose(many, expected, det)
+
+
+def test_live_loop_says_why_a_frame_with_many_stones_is_not_a_move(capsys):
+    """stones.png has 9 stones at once: far more than max_changes, so no move may be accepted
+    (it looks like a hand / camera bump) - and the terminal must say so instead of staying silent."""
+    import realtime
+    from go.gotypes import Player
+
+    class Bot:
+        def select_move(self, game_state):
+            raise AssertionError("the bot must not be asked: no human move was accepted")
+
+    empty, stones = load("empty.png"), load("stones.png")
+    cam = FakeCam(empty, 0)
+    cam.frames = [stones] * 40 + [empty] * 20          # read from the end: 20 empty frames for setup, then stones
+    game = realtime.run(cam, Bot(), Player.black, headless=True, diag_every=5)
+    out = capsys.readouterr().out
+    assert (game.expected() != EMPTY).sum() == 0
+    assert "[info]" in out and "points differ from the expected board" in out and "HUMAN plays" not in out

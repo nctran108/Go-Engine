@@ -18,6 +18,7 @@ the camera, the window and the keys.
 """
 import argparse
 import sys
+import time
 from pathlib import Path
 
 import cv2
@@ -126,8 +127,36 @@ def gridStillAligned(frame, points, baseline, bright=False, keep=0.6):
     return gridScore(frame, points, bright) >= keep * baseline
 
 
-def drawOverlay(frame, points, expected, lines):
+def diagnose(observed, expected, detector, features=None):
+    """One sentence that says why no move was reported yet, or None when everything matches.
+
+    observed / expected : (rows, cols) boards. detector : the MoveDetector. features : (rows, cols, 2) ratio, chroma.
+    """
+    differ = np.argwhere(observed != expected)
+    if len(differ) == 0:
+        return None
+    names = {BLACK: "black", WHITE: "white", EMPTY: "empty"}
+    if len(differ) > detector.max_changes:
+        return ("%d points differ from the expected board (limit %d): a hand in view, the camera moved, or the "
+                "light changed - the frame is ignored as 'not a move'" % (len(differ), detector.max_changes))
+    new = [(int(r), int(c)) for r, c in differ if expected[r, c] == EMPTY and observed[r, c] != EMPTY]
+    if len(new) != 1:
+        return "%d point(s) differ but not exactly one NEW stone: %s" % (len(differ), [tuple(map(int, d)) for d in differ])
+    r, c = new[0]
+    text = "seeing a %s stone at row %d col %d; waiting for it to stay %d frames (now %d)" % (
+        names[int(observed[r, c])], r, c, detector.stable_frames,
+        detector.count if detector.candidate and detector.candidate[:2] == (r, c) else 0)
+    if features is not None:
+        text += " [ratio %.2f chroma %.2f]" % (features[r, c, 0], features[r, c, 1])
+    return text
+
+
+def drawOverlay(frame, points, expected, lines, observed=None, status=None):
     out = frame.copy()
+    if observed is not None:                                  # what the camera reads: filled dots
+        for r, c in np.argwhere(observed != EMPTY):
+            centre = (int(round(points[r, c, 0])), int(round(points[r, c, 1])))
+            cv2.circle(out, centre, 6, (255, 80, 0) if observed[r, c] == BLACK else (255, 0, 255), -1)
     for r in range(points.shape[0]):
         for c in range(points.shape[1]):
             centre = (int(round(points[r, c, 0])), int(round(points[r, c, 1])))
@@ -137,10 +166,31 @@ def drawOverlay(frame, points, expected, lines):
                 cv2.circle(out, centre, 9, (0, 200, 0) if expected[r, c] == BLACK else (0, 200, 255), 2)
     for i, text in enumerate(lines[-3:]):
         cv2.putText(out, text, (12, 28 + 26 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+    if status:
+        cv2.putText(out, status, (12, out.shape[0] - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
     return out
 
 
-def run(cap, bot, human=Player.black, headless=False, check_every=15, max_frames=None, stones=None):
+def saveSnapshot(frame, points, observed, features):
+    """Frame with the points drawn + a text file with the numbers of every point the detector calls a stone,
+    and of the 5 points that changed most. Send both to whoever debugs it."""
+    folder = Path(__file__).resolve().parent / "data" / "realtime_debug"
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    cv2.imwrite(str(folder / ("live_%s.png" % stamp)), frame)
+    cv2.imwrite(str(folder / ("live_%s_overlay.png" % stamp)), drawOverlay(frame, points, observed, [], observed))
+    ratio, chroma = features[..., 0], features[..., 1]
+    change = np.abs(np.log(np.clip(ratio, 1e-3, None))) + chroma
+    lines = ["point (row, col): label, ratio, chroma   (label 0 empty, 1 black, 2 white)"]
+    for idx in np.argsort(change.ravel())[::-1][:12]:
+        r, c = divmod(int(idx), observed.shape[1])
+        lines.append("(%2d, %2d): %d  ratio %.2f  chroma %.2f" % (r, c, observed[r, c], ratio[r, c], chroma[r, c]))
+    lines.append("median ratio %.2f, 95th percentile chroma %.2f" % (np.median(ratio), np.percentile(chroma, 95)))
+    (folder / ("live_%s.txt" % stamp)).write_text("\n".join(lines) + "\n")
+    return folder / ("live_%s.png" % stamp)
+
+
+def run(cap, bot, human=Player.black, headless=False, check_every=15, max_frames=None, stones=None, diag_every=30):
     """The camera loop. Returns the RealtimeGame so a test can look at the final position.
 
     `stones` is a StoneRecognition; default = the "gold_on_dark" board numbers (see stones/detect.py PRESETS)."""
@@ -162,13 +212,23 @@ def run(cap, bot, human=Player.black, headless=False, check_every=15, max_frames
         if n % check_every == 0 and not gridStillAligned(frame, points, baseline, bright):
             log.append("camera or board moved - grid not aligned, press Esc and restart")
             print(log[-1])
-        events = game.step(stones.process(frame, points))
+        observed = stones.process(frame, points)
+        events = game.step(observed)
         for e in events:
             print(e)
         log += events
+        expected = game.expected()
+        note = diagnose(observed, expected, game.detector, getattr(stones, "features_", None))
+        if note and not events and n % diag_every == 0:         # why nothing was reported (throttled)
+            print("  [info] " + note)
+        status = "stones seen: black %d white %d | differs from expected: %d (limit %d)" % (
+            int((observed == BLACK).sum()), int((observed == WHITE).sum()),
+            int((observed != expected).sum()), game.detector.max_changes)
         if not headless:
-            cv2.imshow("go", drawOverlay(frame, points, game.expected(), log))
+            cv2.imshow("go - s: save snapshot, Esc: quit", drawOverlay(frame, points, expected, log, observed, status))
             key = cv2.waitKey(1) & 0xFF
+            if key == ord("s"):
+                print("saved", saveSnapshot(frame, points, observed, stones.features_))
             if key == 27:
                 break
             if key == ord("p"):
