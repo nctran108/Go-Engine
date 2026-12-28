@@ -107,3 +107,22 @@ def test_loadbot_without_a_file_is_the_random_bot():
 def test_loadbot_rejects_an_unknown_agent_type():
     with pytest.raises(ValueError):
         loadBot("whatever.hdf5", "nonsense")
+
+
+def test_alphago_says_which_network_is_missing(tmp_path):
+    with pytest.raises(RuntimeError, match="sl_policy.h5"):
+        loadBot(str(tmp_path), "alphago")
+
+
+def test_unseen_old_stones_and_one_flickering_frame_do_not_block_a_move():
+    rg = RealtimeGame(ScriptedBot([(16, 16), (10, 10)] + [(17 - i, 4) for i in range(4)]), stable_frames=3)
+    world = np.zeros((19, 19), int)
+    put(world, (4, 4), BLACK)
+    feed(rg, world, 3)
+    put(world, (16, 16), WHITE)
+    feed(rg, world, 3)
+    blind = np.zeros((19, 19), int)          # the camera sees none of the stones already played
+    put(blind, (10, 4), BLACK)
+    feed(rg, blind, 2)
+    feed(rg, np.zeros((19, 19), int), 1)     # the new stone drops out for one frame
+    assert "HUMAN plays D10" in feed(rg, blind, 1)

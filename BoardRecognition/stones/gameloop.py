@@ -58,11 +58,38 @@ class RandomBot:
         return Move.play(random.choice(candidates)) if candidates else Move.pass_turn()
 
 
-AGENT_TYPES = ("prediction", "ac", "policy")
+AGENT_TYPES = ("prediction", "ac", "policy", "alphago")
+MODELS = Path(__file__).resolve().parents[2] / "models"
 
 
-def loadBot(path=None, kind="prediction"):
-    """None -> RandomBot. A .hdf5 path -> the trained agent (needs h5py + keras/tensorflow).
+def loadAlphaGo(folder=None, simulations=100):
+    """AlphaGo = policy network + value network + tree search (go/agent/alphago.py).
+
+    Takes a FOLDER, not one file: sl_policy.h5, value.h5 and (optional) fast_policy.h5.
+    Rollouts are off (lambda_value=0, value network only): playing them out in Python is very slow.
+    """
+    folder = Path(folder or MODELS)
+    for name in ("sl_policy.h5", "value.h5"):                     # (1) check before the slow imports
+        if not (folder / name).exists():
+            raise RuntimeError("AlphaGo needs %s in %s" % (name, folder))
+
+    import h5py
+    from go.agent import load_prediction_agent, AlphaGoMCTS
+    from go.RL import load_value_agent
+
+    def load(loader, name):
+        with h5py.File(folder / name, "r") as f:
+            return loader(f, compile=False)
+
+    policy = load(load_prediction_agent, "sl_policy.h5")          # (2) which moves are worth searching
+    fast = (load(load_prediction_agent, "fast_policy.h5")         #     only used by rollouts
+            if (folder / "fast_policy.h5").exists() else policy)
+    value = load(load_value_agent, "value.h5")                    # (3) who is winning
+    return AlphaGoMCTS(policy, fast, value, lambda_value=0.0, num_simulations=simulations)
+
+
+def loadBot(path=None, kind="prediction", simulations=100):
+    """"alphago" -> loadAlphaGo (path = models folder). Otherwise: None -> RandomBot. A .hdf5 path -> the trained agent (needs h5py + keras/tensorflow).
 
     kind must match how the file was made (the files look alike but the models differ):
         prediction  go/agent/predict.py        (play_local.py uses this)
@@ -71,6 +98,8 @@ def loadBot(path=None, kind="prediction"):
     """
     if kind not in AGENT_TYPES:
         raise ValueError("agent type must be one of %s, not %r" % (AGENT_TYPES, kind))
+    if kind == "alphago":
+        return loadAlphaGo(path, simulations)
     if path is None:
         return RandomBot()
     import h5py
@@ -156,7 +185,11 @@ class RealtimeGame:
             self._agentTurn(events)
             return events
 
-        new = self.detector.update(obs, self.expected())
+        # A stone the camera has lost sight of (dim light, a hand) is never a move: trust the engine there,
+        # so those points do not count against the "too many changes" limit.
+        expected = self.expected()
+        obs = np.where((obs == EMPTY) & (expected != EMPTY), expected, obs)
+        new = self.detector.update(obs, expected)
         if new is None:
             return events
         r, c, colour = new

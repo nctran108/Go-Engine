@@ -17,7 +17,10 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 
 cv2 = pytest.importorskip("cv2")
 import image_processing
-from stones.detect import StoneRecognition, EMPTY, BLACK, WHITE
+from go.goboard import Move
+from go.gotypes import Player
+import realtime
+from stones.detect import StoneRecognition, PRESETS, EMPTY, BLACK, WHITE
 
 
 def load(name):
@@ -242,3 +245,78 @@ def test_live_loop_saves_evidence_when_many_points_differ(capsys, monkeypatch, t
     cam.frames = [stones] * 60 + [empty] * 40
     realtime.run(cam, Bot(), Player.black, headless=True, diag_every=5)
     assert len(saved) == 2
+
+
+def test_snap_moves_a_shifted_grid_back_onto_the_lines():
+    img = np.full((520, 520, 3), 30, np.uint8)
+    true = np.array([[[40 + 24 * c, 40 + 24 * r] for c in range(19)] for r in range(19)], np.float32)
+    for line in list(true) + list(true.transpose(1, 0, 2)):
+        cv2.polylines(img, [line.astype(int)], False, (120, 200, 220), 2)
+    snapped = image_processing.snapToLines(img, true + (4, -3), bright=True)
+    assert np.linalg.norm(snapped - true, axis=-1).max() < 1.5
+
+
+def test_a_shiny_black_stone_far_from_the_camera_is_black():
+    stones = StoneRecognition(**PRESETS["gold_on_dark"])
+    ratio = np.array([0.75, 0.75, 1.0])       # measured: missed stone, shadow on bare wood, empty wood
+    chroma = np.array([0.51, 0.20, 0.10])
+    assert stones.classifyChange(ratio, chroma).tolist() == [BLACK, EMPTY, EMPTY]
+
+
+def test_stones_on_the_board_are_noticed_without_an_empty_photo():
+    img = cv2.imread(os.path.join(os.path.dirname(__file__), "..", "data", "webcam", "empty.png"))
+    points, bright = realtime.detectGrid(img)
+    points = image_processing.snapToLines(img, points, bright)
+    assert not image_processing.coveredPoints(img, points, bright).any()
+    for point, colour in (((3, 3), (235, 235, 235)), ((15, 15), (25, 25, 25))):
+        x, y = points[point].astype(int)
+        cv2.ellipse(img, (int(x), int(y)), (9, 6), 0, 0, 360, colour, -1)
+    covered = image_processing.coveredPoints(img, points, bright)
+    assert covered[3, 3] and covered[15, 15] and covered.sum() == 2
+
+
+def test_the_game_waits_until_the_board_is_cleared(capsys):
+    empty = cv2.imread(os.path.join(os.path.dirname(__file__), "..", "data", "webcam", "empty.png"))
+    points, _ = realtime.detectGrid(empty)
+    full = empty.copy()
+    x, y = points[15, 3].astype(int)
+    cv2.ellipse(full, (int(x), int(y)), (9, 6), 0, 0, 360, (25, 25, 25), -1)
+    frames = [full] * 5 + [empty] * 10
+
+    class Camera:
+        def read(self):
+            return (True, frames.pop(0)) if frames else (False, None)
+
+    assert realtime.waitForClearBoard(Camera(), headless=True)
+    out = capsys.readouterr().out
+    assert out.index("take off all stones") < out.index("board is clear")
+    assert not frames                        # it needed all ten clear frames
+
+
+def test_a_new_game_starts_after_game_over_once_the_board_is_clear(capsys):
+    empty = cv2.imread(os.path.join(os.path.dirname(__file__), "..", "data", "webcam", "empty.png"))
+
+    class Camera:
+        def __init__(self):
+            self.left = 60
+
+        def read(self):
+            self.left -= 1
+            return (self.left >= 0), empty.copy()
+
+    class Passes:                            # the human (white) never moves; the agent passes, then we resign
+        def select_move(self, game_state):
+            return Move.resign()
+
+    realtime.run(Camera(), Passes(), Player.white, headless=True)
+    assert "NEW GAME" in capsys.readouterr().out
+
+
+def test_top_view_puts_the_grid_square():
+    img = cv2.imread(os.path.join(os.path.dirname(__file__), "..", "data", "webcam", "empty.png"))
+    points, bright = realtime.detectGrid(img)
+    points = image_processing.snapToLines(img, points, bright)
+    picture, flat = realtime.topView(img, points)
+    assert np.allclose(np.diff(flat[..., 0], axis=1), 32) and np.allclose(np.diff(flat[..., 1], axis=0), 32)
+    # the lines really are there: every crossing of the flat picture still shows them
+    assert not image_processing.coveredPoints(picture, flat.astype(np.float32), bright).any()

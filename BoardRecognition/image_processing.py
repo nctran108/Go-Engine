@@ -328,6 +328,87 @@ class BoardRecognition:
         return self.corners, self.size, points
 
 
+def snapToLines(image, points, bright=False, search=0.4):
+    """Move every intersection onto the line crossing that is really in the photo.
+
+    The 4 corners come from the OUTSIDE of the grid's outline, so they can sit a few pixels off, and a
+    real lens bends the lines a little. On a small webcam picture (cells ~14 px) that is enough for the
+    sampling circle to half-miss a stone. Use an EMPTY board. Returns points with the same shape.
+
+    bright = True for light lines on dark wood.
+    """
+    # (1) Keep only thin lines: "top hat" = thin bright things, "black hat" = thin dark things.
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    kind = cv2.MORPH_TOPHAT if bright else cv2.MORPH_BLACKHAT
+    lines = cv2.morphologyEx(gray, kind, cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))).astype(np.float32)
+    rows, cols = points.shape[:2]
+
+    # (2) At every point, slide a short piece of each grid line sideways until it covers most line pixels.
+    u = np.gradient(points, axis=1)          # step to the next point on the right
+    v = np.gradient(points, axis=0)          # step to the next point below
+    shifts = np.linspace(-search, search, 33)                 # sideways, in cells
+    along = np.linspace(-0.5, 0.5, 15)                        # along the line, in cells
+
+    def bestShift(across, direction):
+        xy = (points[..., None, None, :] + shifts[:, None, None] * across[..., None, None, :]
+              + along[None, :, None] * direction[..., None, None, :]).astype(np.float32)
+        flat = xy.reshape(rows * cols, -1, 2)
+        values = cv2.remap(lines, flat[..., 0], flat[..., 1], cv2.INTER_LINEAR)
+        score = values.reshape(rows, cols, len(shifts), len(along)).mean(axis=-1)
+        return shifts[score.argmax(axis=-1)]
+
+    found = points + bestShift(u, v)[..., None] * u + bestShift(v, u)[..., None] * v
+
+    # (3) Single points can be fooled (star points, glare). Fit one smooth surface (col, row) -> (x, y)
+    #     through all of them, throw away the ones that disagree, and fit again.
+    r, c = np.mgrid[0:rows, 0:cols]
+    r, c = r.ravel() / (rows - 1) - 0.5, c.ravel() / (cols - 1) - 0.5
+    terms = np.stack([r ** i * c ** j for i in range(4) for j in range(4 - i)], axis=1)
+    target = found.reshape(-1, 2).astype(np.float64)
+    keep = np.ones(len(target), bool)
+    for limit in (4.0, 2.0, 1.5, 1.5):
+        coef = np.linalg.lstsq(terms[keep], target[keep], rcond=None)[0]
+        keep = np.linalg.norm(terms @ coef - target, axis=1) < limit
+        if keep.sum() < len(target) // 2:      # too few agree: the grid was wrong, leave it alone
+            return points
+    return (terms @ coef).reshape(rows, cols, 2).astype(points.dtype)
+
+
+def coveredPoints(image, points, bright=False, hidden=0.3, glow=2.2):
+    """Which intersections have something on them? -> (rows, cols) bools. Needs NO empty-board photo.
+
+    Used before a game, when there is nothing to compare with yet. On a bare board the two grid lines
+    cross at every point; a stone (or a hand) hides them.
+    """
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    rows, cols = points.shape[:2]
+    u = np.gradient(points, axis=1)          # step to the next point on the right
+    v = np.gradient(points, axis=0)          # step to the next point below
+    cell = float(np.median(np.linalg.norm(u, axis=-1)))
+
+    # (1) Keep only thin lines, then widen them a little so a grid that is a pixel or two off still hits.
+    size = max(7, int(cell / 4)) | 1
+    kind = cv2.MORPH_TOPHAT if bright else cv2.MORPH_BLACKHAT
+    lines = cv2.morphologyEx(gray, kind, cv2.getStructuringElement(cv2.MORPH_RECT, (size, size)))
+    wide = 1 if cell < 30 else int(cell / 8) | 1      # no widening on a small webcam picture
+    lines = cv2.dilate(lines, np.ones((wide, wide), np.uint8)).astype(np.float32)
+
+    def sample(img, xy):
+        flat = xy.reshape(rows * cols, -1, 2).astype(np.float32)
+        return cv2.remap(img, flat[..., 0], flat[..., 1], cv2.INTER_LINEAR).reshape(rows, cols, -1)
+
+    # (2) How much line is left on the two short arms of each crossing, compared with a normal point.
+    along = np.linspace(-0.35, 0.35, 9)[None, None, :, None]
+    arms = [sample(lines, points[:, :, None] + along * d[:, :, None]).mean(axis=-1) for d in (u, v)]
+    score = np.minimum(*arms)
+    lines_hidden = score < hidden * np.median(score)
+
+    # (3) A small white stone has sharp edges that can pass for lines: it is also far brighter than wood.
+    smooth = cv2.blur(gray.astype(np.float32), (max(3, int(cell / 3)),) * 2)
+    level = sample(smooth, points[:, :, None])[..., 0]
+    return lines_hidden | (level > glow * np.median(level))
+
+
 def findGrid(image, sizes=BoardRecognition.STANDARD_SIZES):
     """Find the grid whichever way round the lines are: dark on light wood, or light on dark wood.
 

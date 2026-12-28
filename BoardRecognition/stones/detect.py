@@ -25,7 +25,7 @@ EMPTY, BLACK, WHITE = 0, 1, 2
 #   gold_on_dark : data/empty.png + data/stones.png (dark maroon wood, black stones about as bright as the wood)
 #   light_wood   : data/Zrzut ekranu ... .png        (tan wood, white stones about as bright as the wood)
 PRESETS = {
-    "gold_on_dark": dict(t_ref_bright=1.8, t_ref_chroma=0.75, t_ref_split=1.35, t_ref_dark=0.65, t_ref_dark_chroma=0.40),
+    "gold_on_dark": dict(t_ref_bright=1.8, t_ref_chroma=0.75, t_ref_split=1.35, t_ref_dark=0.85, t_ref_dark_chroma=0.40),
     "light_wood":   dict(t_ref_bright=1.35, t_ref_chroma=0.12, t_ref_split=0.6, t_ref_dark=0.0),
 }
 SYMBOLS = {EMPTY: ".", BLACK: "X", WHITE: "O"}   # for printing the board in the terminal
@@ -34,7 +34,7 @@ SYMBOLS = {EMPTY: ".", BLACK: "X", WHITE: "O"}   # for printing the board in the
 class StoneRecognition:
     def __init__(self, patch_ratio=0.35, t_black=0.2, t_white_gray=0.8, t_white_spread=1.0,
                  t_ref_black=0.5, t_ref_bright=1.8, t_ref_chroma=0.75, t_ref_split=1.35,
-                 t_ref_dark=0.65, t_ref_dark_chroma=0.40):
+                 t_ref_dark=0.85, t_ref_dark_chroma=0.40):
         # Radius of the sampling circle as a fraction of the local cell size.
         # A stone covers about 0.45 of a cell radius-wise, so 0.35 stays INSIDE the stone
         # and does not touch the grid lines or the neighbours. Tune it!
@@ -58,7 +58,8 @@ class StoneRecognition:
         self.t_ref_split = t_ref_split      # ...and then: ratio below this -> BLACK, otherwise WHITE
         # A black stone in dim light (webcam) is only ~2x darker than dark wood: ratio 0.48-0.55, not < 0.5.
         # What still tells it from wood is its COLOUR change (chroma 0.44-0.55; empty wood stays <= 0.36).
-        # So: "fairly dark AND colour changed" -> BLACK.  t_ref_dark = 0 switches this rule off.
+        # Far from the camera the board catches more light and a stone shines: ratio up to 0.75 (chroma 0.51).
+        # So: "darker than the wood AND colour changed" -> BLACK.  t_ref_dark = 0 switches this rule off.
         self.t_ref_dark = t_ref_dark
         self.t_ref_dark_chroma = t_ref_dark_chroma
 

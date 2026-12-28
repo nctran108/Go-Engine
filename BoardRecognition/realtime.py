@@ -4,6 +4,7 @@ Play against the Go agent on a REAL board.
     cd BoardRecognition
     python realtime.py                      # camera 0, you play black, random bot
     python realtime.py --camera 1 --human white --bot ../ac_v1.hdf5 --agent-type ac
+    python realtime.py --agent-type alphago            # the AlphaGo agent, networks from ../models
     python realtime.py --camera some_video.mp4 --headless     # a recorded video, no window
 
 Keys (window must be focused):   Esc quit   p pass   r resign
@@ -150,7 +151,86 @@ def setup(camera, frames=15, min_good=5):
             "Is the whole EMPTY board in view, with all four edges inside the picture, and well lit?\n"
             "Look at %s to see what the detector saw." % (len(good_points), read, none_found, outside, path))
     bright = sum(polarity) > len(polarity) / 2          # majority vote: light lines on dark wood?
-    return np.median(np.array(good_points), axis=0), good_frames, bright
+    points = np.median(np.array(good_points), axis=0)
+    empty = np.median(np.array(good_frames), axis=0).astype(np.uint8)       # less camera noise
+    return image_processing.snapToLines(empty, points, bright), good_frames, bright
+
+
+def topView(frame, points, cell=32, header=90, footer=36):
+    """The board seen from straight above -> (picture, points in that picture).
+
+    Only for the SCREEN: stones are still read from the camera frame. Row 0 (the far side) stays on top.
+    """
+    rows, cols = points.shape[:2]
+    # (1) where every intersection should be in a flat picture, with one cell of margin around the grid
+    r, c = np.mgrid[0:rows, 0:cols]
+    flat = np.dstack([(c + 1) * cell, (r + 1) * cell]).astype(np.float32)
+    # (2) the perspective transform that moves the camera's points there (fitted on all 361, not just 4)
+    H, _ = cv2.findHomography(points.reshape(-1, 2), flat.reshape(-1, 2))
+    board = cv2.warpPerspective(frame, H, ((cols + 1) * cell, (rows + 1) * cell))
+    # (3) black bars above and below for the messages
+    out = cv2.copyMakeBorder(board, header, footer, 0, 0, cv2.BORDER_CONSTANT, value=(0, 0, 0))
+    return out, flat + (0, header)
+
+
+def drawCovered(frame, points, covered, text):
+    """Red circle on every point that still has something on it."""
+    out = frame.copy()
+    for p in points[covered]:
+        cv2.circle(out, (int(round(p[0])), int(round(p[1]))), 8, (0, 0, 255), 2)
+    cv2.putText(out, text, (12, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+    return out
+
+
+def waitForClearBoard(camera, headless=False, clear_frames=10, give_up=150, view="top"):
+    """Before the first game: wait until no stone (or hand) is on the board. False when the user pressed Esc.
+
+    There is no grid and no empty-board photo yet, so every frame is checked on its own. If no grid
+    can be found for `give_up` frames, return anyway: setup() then explains what is wrong.
+    """
+    clear = lost = 0
+    told = None
+    while clear < clear_frames and lost < give_up:
+        ok, frame = camera.read()
+        if not ok:
+            break
+        found = detectGrid(frame)
+        if found is None:                                   # many stones or a hand can hide the grid
+            lost, clear = lost + 1, 0
+            points, covered = np.zeros((1, 1, 2)), np.zeros((1, 1), bool)
+            message = "looking for the board: take all stones off"
+        else:
+            lost = 0
+            points = image_processing.snapToLines(frame, *found)
+            covered = image_processing.coveredPoints(frame, points, found[1])
+            count = int(covered.sum())
+            clear = 0 if count else clear + 1
+            message = "take off all stones (%d point(s) still covered)" % count if count else "board is clear ..."
+        if message != told:
+            print("  " + message)
+            told = message
+        if not headless:
+            picture, at = topView(frame, points) if view == "top" and found is not None else (frame, points)
+            cv2.imshow("go - s: save snapshot, Esc: quit", drawCovered(picture, at, covered, message))
+            if cv2.waitKey(1) & 0xFF == 27:
+                return False
+    return True
+
+
+class FrameSmoother:
+    """Running average of the camera frames: grain (sensor noise in dim light) cancels out, the board stays.
+
+    weight = share of the newest frame. 0.4 means a new stone is 90 % "there" after 5 frames.
+    """
+    def __init__(self, weight=0.4):
+        self.weight, self.mean = weight, None
+
+    def add(self, frame):
+        if self.mean is None or self.mean.shape != frame.shape:
+            self.mean = frame.astype(np.float32)
+        else:
+            cv2.accumulateWeighted(frame, self.mean, self.weight)
+        return cv2.convertScaleAbs(self.mean)
 
 
 def gridScore(frame, points, bright=False):
@@ -198,6 +278,9 @@ def diagnose(observed, expected, detector, features=None, stones=None):
                 "light changed - the frame is ignored as 'not a move'. %s"
                 % (len(differ), detector.max_changes, explainMany(observed, expected, features, stones)))
     new = [(int(r), int(c)) for r, c in differ if expected[r, c] == EMPTY and observed[r, c] != EMPTY]
+    if not new and all(observed[r, c] == EMPTY for r, c in differ):
+        return ("cannot see %d stone(s) that should be there, at (row, col) %s - your next move still counts"
+                % (len(differ), [tuple(map(int, d)) for d in differ]))
     if len(new) != 1:
         return "%d point(s) differ but not exactly one NEW stone: %s" % (len(differ), [tuple(map(int, d)) for d in differ])
     r, c = new[0]
@@ -248,7 +331,7 @@ def saveSnapshot(frame, points, observed, features):
     return folder / ("live_%s.png" % stamp)
 
 
-def run(cap, bot, human=Player.black, headless=False, check_every=15, max_frames=None, stones=None, diag_every=30):
+def run(cap, bot, human=Player.black, headless=False, check_every=15, max_frames=None, stones=None, diag_every=30, view="top"):
     """The camera loop. Returns the RealtimeGame so a test can look at the final position.
 
     `stones` is a StoneRecognition; default = the "gold_on_dark" board numbers (see stones/detect.py PRESETS)."""
@@ -262,6 +345,8 @@ def run(cap, bot, human=Player.black, headless=False, check_every=15, max_frames
     print(log[0])
 
     n = 0
+    smoother = FrameSmoother()
+    cleared = []                                    # frames of a cleared board after a game has ended
     evidence = [0]                                  # snapshots saved so far (shared: two sets in total)
 
     def saveEvidence(frame, observed):
@@ -278,12 +363,29 @@ def run(cap, bot, human=Player.black, headless=False, check_every=15, max_frames
         if not ok:
             break
         n += 1
+        frame = smoother.add(frame)                 # everything below sees the less noisy picture
         if n % check_every == 0 and not gridStillAligned(frame, points, baseline, bright):
             why = driftMessage(empty_frames[-1], frame)
             log.append("grid not aligned: " + why)
             if evidence[0] < 3 or n % (check_every * 10) == 0:  # do not flood the terminal
                 print(log[-1])
             saveEvidence(frame, stones.process(frame, points))
+        if game.game.is_over():                     # next game: wait until every stone is off the board
+            covered = image_processing.coveredPoints(frame, points, bright)
+            cleared = [] if covered.any() else cleared + [frame]
+            if len(cleared) >= 15:
+                stones.calibrate(cleared, points)   # the light may have changed since the last game
+                game = RealtimeGame(bot, human=human)
+                cleared = []
+                log.append("NEW GAME - you play " + human.name)
+                print(log[-1])
+            elif not headless:
+                message = "game over - take off all stones (%d left), Esc quits" % covered.sum()
+                picture, at = topView(frame, points) if view == "top" else (frame, points)
+                cv2.imshow("go - s: save snapshot, Esc: quit", drawCovered(picture, at, covered, message))
+                if cv2.waitKey(1) & 0xFF == 27:
+                    break
+            continue
         observed = stones.process(frame, points)
         events = game.step(observed)
         for e in events:
@@ -303,7 +405,8 @@ def run(cap, bot, human=Player.black, headless=False, check_every=15, max_frames
             int((observed == BLACK).sum()), int((observed == WHITE).sum()),
             int((observed != expected).sum()), game.detector.max_changes)
         if not headless:
-            cv2.imshow("go - s: save snapshot, Esc: quit", drawOverlay(frame, points, expected, log, observed, status))
+            picture, at = topView(frame, points) if view == "top" else (frame, points)
+            cv2.imshow("go - s: save snapshot, Esc: quit", drawOverlay(picture, at, expected, log, observed, status))
             key = cv2.waitKey(1) & 0xFF
             if key == ord("s"):
                 print("saved", saveSnapshot(frame, points, observed, stones.features_))
@@ -320,10 +423,15 @@ def run(cap, bot, human=Player.black, headless=False, check_every=15, max_frames
     return game
 
 
-def openCamera(source):
-    cap = cv2.VideoCapture(int(source) if str(source).isdigit() else source)
+def openCamera(source, width=1280, height=720):
+    live = str(source).isdigit()
+    cap = cv2.VideoCapture(int(source) if live else source)
     if not cap.isOpened():
         raise RuntimeError("cannot open camera/video: %s" % source)
+    if live:                                        # more pixels per cell = more to judge a stone by
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)    # (a camera that cannot do it keeps its own size)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        print("camera frame size: %d x %d" % (cap.get(cv2.CAP_PROP_FRAME_WIDTH), cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
     # Auto exposure changes brightness when a hand enters the frame. If your camera allows it, fix it:
     #   cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1); cap.set(cv2.CAP_PROP_EXPOSURE, <value>)
     return cap
@@ -332,18 +440,32 @@ def openCamera(source):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--camera", default="0", help="camera index or a video file")
+    ap.add_argument("--width", type=int, default=1280, help="camera picture width to ask for")
+    ap.add_argument("--height", type=int, default=720, help="camera picture height to ask for")
     ap.add_argument("--human", choices=["black", "white"], default="black")
-    ap.add_argument("--bot", default=None, help=".hdf5 agent file (default: random legal moves)")
+    ap.add_argument("--bot", default=None, help=".hdf5 agent file (default: random legal moves); for alphago: the models folder")
     ap.add_argument("--agent-type", choices=AGENT_TYPES, default="prediction",
                     help="how the .hdf5 was made: ac_v1.hdf5 is 'ac' (default: prediction, as play_local.py)")
+    ap.add_argument("--simulations", type=int, default=100,
+                    help="alphago only: tree search size, more = stronger and slower")
     ap.add_argument("--preset", choices=sorted(PRESETS), default="gold_on_dark",
                     help="thresholds for your board (see PRESETS in stones/detect.py)")
+    ap.add_argument("--view", choices=["top", "camera"], default="top",
+                    help="show the board from above (default) or as the camera sees it")
     ap.add_argument("--headless", action="store_true", help="no window (for videos / tests)")
     args = ap.parse_args(argv)
-    cap = openCamera(args.camera)
     try:
-        run(cap, loadBot(args.bot, args.agent_type), Player.black if args.human == "black" else Player.white, args.headless,
-            stones=StoneRecognition(**PRESETS[args.preset]))
+        bot = loadBot(args.bot, args.agent_type, args.simulations)     # load first: fails before the camera opens
+    except RuntimeError as err:
+        print(err)
+        sys.exit(1)
+    cap = openCamera(args.camera, args.width, args.height)
+    try:
+        warmUp(cap)
+        if not waitForClearBoard(cap, args.headless, view=args.view):   # stones left over from last time
+            return
+        run(cap, bot, Player.black if args.human == "black" else Player.white, args.headless,
+            stones=StoneRecognition(**PRESETS[args.preset]), view=args.view)
     except RuntimeError as err:                 # setup problems: print the explanation, not a traceback
         print("\n" + str(err))
         sys.exit(1)

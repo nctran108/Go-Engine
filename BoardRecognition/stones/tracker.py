@@ -57,7 +57,7 @@ def boardFromEngine(game_state, rows=19, cols=19):
 
 
 class MoveDetector:
-    def __init__(self, stable_frames=8, max_changes=3):
+    def __init__(self, stable_frames=8, max_changes=3, max_misses=3):
         # A new stone must be seen at the SAME point for this many frames in a row before we believe it.
         # At 15 fps, 8 frames ~ half a second. Fixes flicker and a hand passing over the board.
         self.stable_frames = stable_frames
@@ -66,6 +66,9 @@ class MoveDetector:
         self.max_changes = max_changes
         self.candidate = None    # (row, col, colour) we are currently counting frames for
         self.count = 0
+        # A dim stone can drop out of a frame or two; only forget it after more misses than this.
+        self.max_misses = max_misses
+        self.misses = 0
 
     def diff(self, observed, expected):
         """Intersections where the camera sees a stone that the engine does not have.
@@ -94,8 +97,11 @@ class MoveDetector:
         if disturbed > self.max_changes:                                    # (2) hand / bump
             self.candidate, self.count = None, 0; return None
         changes = self.diff(observed, expected)                             # (1)
+        if not changes and self.candidate and self.misses < self.max_misses:  # (4) flicker: wait
+            self.misses += 1; return None
         if len(changes) != 1:                                               # (4) none, or ambiguous
             self.candidate, self.count = None, 0; return None
+        self.misses = 0
         if changes[0] == self.candidate: self.count += 1                    # (3) same one again
         else: self.candidate, self.count = changes[0], 1                    #     a different one
         if self.count >= self.stable_frames:                                # (5) confirmed
