@@ -189,6 +189,7 @@ def test_live_loop_explains_and_saves_evidence_when_the_view_moves(capsys, monke
     from go.gotypes import Player
     saved = []
     monkeypatch.setattr(realtime, "saveSnapshot", lambda *a: saved.append(1) or tmp_path / "live_x.png")
+    monkeypatch.setattr(cv2, "imwrite", lambda *a, **k: True)
 
     class Bot:
         def select_move(self, game_state):
@@ -212,3 +213,32 @@ def test_warmup_waits_for_the_brightness_to_settle():
     used = realtime.warmUp(cam)
     assert used >= 17            # not before the ramp has finished and 8 steady frames passed
     assert len(cam.frames) == 45 - used
+
+
+def test_diagnose_says_where_and_why_many_points_differ():
+    import realtime
+    from stones.tracker import MoveDetector
+    stones_rec = StoneRecognition()
+    expected = np.zeros((19, 19), int)
+    observed = expected.copy(); observed[4:9, 2:10] = BLACK
+    feats = np.ones((19, 19, 2)); feats[4:9, 2:10, 0] = 0.3; feats[..., 1] = 0.05
+    text = realtime.diagnose(observed, expected, MoveDetector(), feats, stones_rec)
+    assert "40 points differ" in text and "rows 4-8, cols 2-9" in text and "40 too dark" in text
+
+
+def test_live_loop_saves_evidence_when_many_points_differ(capsys, monkeypatch, tmp_path):
+    import realtime
+    from go.gotypes import Player
+    saved = []
+    monkeypatch.setattr(realtime, "saveSnapshot", lambda *a: saved.append(1) or tmp_path / "live_x.png")
+    monkeypatch.setattr(cv2, "imwrite", lambda *a, **k: True)
+
+    class Bot:
+        def select_move(self, game_state):
+            raise AssertionError("no move expected")
+
+    empty, stones = load("empty.png"), load("stones.png")
+    cam = FakeCam(empty, 0)
+    cam.frames = [stones] * 60 + [empty] * 40
+    realtime.run(cam, Bot(), Player.black, headless=True, diag_every=5)
+    assert len(saved) == 2

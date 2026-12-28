@@ -169,7 +169,22 @@ def gridStillAligned(frame, points, baseline, bright=False, keep=0.6):
     return gridScore(frame, points, bright) >= keep * baseline
 
 
-def diagnose(observed, expected, detector, features=None):
+def explainMany(observed, expected, features, stones):
+    """Where are the differing points and which rule flagged them? (shown when there are too many to be a move)"""
+    differ = np.argwhere(observed != expected)
+    rows, cols = differ[:, 0], differ[:, 1]
+    text = "they are in rows %d-%d, cols %d-%d (labelled black %d, white %d)" % (
+        rows.min(), rows.max(), cols.min(), cols.max(),
+        int((observed[rows, cols] == BLACK).sum()), int((observed[rows, cols] == WHITE).sum()))
+    if features is not None and stones is not None:
+        ratio, chroma = features[..., 0].ravel(), features[..., 1].ravel()
+        text += "; board-wide: %d too dark (ratio<%.2f), %d too bright (ratio>%.2f), %d colour change (chroma>%.2f), median ratio %.2f" % (
+            int((ratio < stones.t_ref_black).sum()), stones.t_ref_black, int((ratio > stones.t_ref_bright).sum()), stones.t_ref_bright,
+            int((chroma > stones.t_ref_chroma).sum()), stones.t_ref_chroma, float(np.median(ratio)))
+    return text
+
+
+def diagnose(observed, expected, detector, features=None, stones=None):
     """One sentence that says why no move was reported yet, or None when everything matches.
 
     observed / expected : (rows, cols) boards. detector : the MoveDetector. features : (rows, cols, 2) ratio, chroma.
@@ -180,7 +195,8 @@ def diagnose(observed, expected, detector, features=None):
     names = {BLACK: "black", WHITE: "white", EMPTY: "empty"}
     if len(differ) > detector.max_changes:
         return ("%d points differ from the expected board (limit %d): a hand in view, the camera moved, or the "
-                "light changed - the frame is ignored as 'not a move'" % (len(differ), detector.max_changes))
+                "light changed - the frame is ignored as 'not a move'. %s"
+                % (len(differ), detector.max_changes, explainMany(observed, expected, features, stones)))
     new = [(int(r), int(c)) for r, c in differ if expected[r, c] == EMPTY and observed[r, c] != EMPTY]
     if len(new) != 1:
         return "%d point(s) differ but not exactly one NEW stone: %s" % (len(differ), [tuple(map(int, d)) for d in differ])
@@ -246,7 +262,17 @@ def run(cap, bot, human=Player.black, headless=False, check_every=15, max_frames
     print(log[0])
 
     n = 0
-    reported = 0
+    evidence = [0]                                  # snapshots saved so far (shared: two sets in total)
+
+    def saveEvidence(frame, observed):
+        if evidence[0] >= 2:
+            return
+        evidence[0] += 1
+        print("  saved", saveSnapshot(frame, points, observed, stones.features_),
+              "- send me the live_*.png / _overlay.png / .txt files and empty_reference_*.png")
+        cv2.imwrite(str(Path(__file__).resolve().parent / "data" / "realtime_debug" / ("empty_reference_%d.png" % evidence[0])),
+                    empty_frames[-1])
+
     while max_frames is None or n < max_frames:
         ok, frame = cap.read()
         if not ok:
@@ -255,21 +281,20 @@ def run(cap, bot, human=Player.black, headless=False, check_every=15, max_frames
         if n % check_every == 0 and not gridStillAligned(frame, points, baseline, bright):
             why = driftMessage(empty_frames[-1], frame)
             log.append("grid not aligned: " + why)
-            if reported < 3 or n % (check_every * 10) == 0:     # do not flood the terminal
+            if evidence[0] < 3 or n % (check_every * 10) == 0:  # do not flood the terminal
                 print(log[-1])
-            if reported < 2:                                    # save evidence the first two times
-                reported += 1
-                print("  saved", saveSnapshot(frame, points, stones.process(frame, points), stones.features_),
-                      "- send me the live_*.png / .txt files")
+            saveEvidence(frame, stones.process(frame, points))
         observed = stones.process(frame, points)
         events = game.step(observed)
         for e in events:
             print(e)
         log += events
         expected = game.expected()
-        note = diagnose(observed, expected, game.detector, getattr(stones, "features_", None))
+        note = diagnose(observed, expected, game.detector, getattr(stones, "features_", None), stones)
         if note and not events and n % diag_every == 0:         # why nothing was reported (throttled)
             print("  [info] " + note)
+            if "differ from the expected board" in note:
+                saveEvidence(frame, observed)
         status = "stones seen: black %d white %d | differs from expected: %d (limit %d)" % (
             int((observed == BLACK).sum()), int((observed == WHITE).sum()),
             int((observed != expected).sum()), game.detector.max_changes)
