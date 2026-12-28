@@ -58,14 +58,30 @@ class RandomBot:
         return Move.play(random.choice(candidates)) if candidates else Move.pass_turn()
 
 
-def loadBot(path=None):
-    """None -> RandomBot. A .hdf5 path -> the trained agent (needs h5py + tensorflow/keras)."""
+AGENT_TYPES = ("prediction", "ac", "policy")
+
+
+def loadBot(path=None, kind="prediction"):
+    """None -> RandomBot. A .hdf5 path -> the trained agent (needs h5py + keras/tensorflow).
+
+    kind must match how the file was made (the files look alike but the models differ):
+        prediction  go/agent/predict.py        (play_local.py uses this)
+        ac          go/agent/actor_critic.py   (e.g. ac_v1.hdf5: two outputs, policy + value)
+        policy      go/agent/policy.py
+    """
+    if kind not in AGENT_TYPES:
+        raise ValueError("agent type must be one of %s, not %r" % (AGENT_TYPES, kind))
     if path is None:
         return RandomBot()
     import h5py
-    from go.agent.predict import load_prediction_agent
+    if kind == "ac":
+        from go.agent.actor_critic import load_ac_agent as load
+    elif kind == "policy":
+        from go.agent.policy import load_policy_agent as load
+    else:
+        from go.agent.predict import load_prediction_agent as load
     with h5py.File(path, "r") as f:
-        return load_prediction_agent(f)
+        return load(f)
 
 
 class RealtimeGame:

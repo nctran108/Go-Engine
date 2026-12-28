@@ -3,7 +3,7 @@ Play against the Go agent on a REAL board.
 
     cd BoardRecognition
     python realtime.py                      # camera 0, you play black, random bot
-    python realtime.py --camera 1 --human white --bot ../ac_v1.hdf5 --preset light_wood
+    python realtime.py --camera 1 --human white --bot ../ac_v1.hdf5 --agent-type ac
     python realtime.py --camera some_video.mp4 --headless     # a recorded video, no window
 
 Keys (window must be focused):   Esc quit   p pass   r resign
@@ -28,7 +28,7 @@ from go.gotypes import Player
 
 import image_processing
 from stones.detect import StoneRecognition, PRESETS, EMPTY, BLACK, WHITE
-from stones.gameloop import RealtimeGame, loadBot
+from stones.gameloop import RealtimeGame, loadBot, AGENT_TYPES
 
 GRID = 19
 
@@ -156,13 +156,15 @@ def main(argv=None):
     ap.add_argument("--camera", default="0", help="camera index or a video file")
     ap.add_argument("--human", choices=["black", "white"], default="black")
     ap.add_argument("--bot", default=None, help=".hdf5 agent file (default: random legal moves)")
+    ap.add_argument("--agent-type", choices=AGENT_TYPES, default="prediction",
+                    help="how the .hdf5 was made: ac_v1.hdf5 is 'ac' (default: prediction, as play_local.py)")
     ap.add_argument("--preset", choices=sorted(PRESETS), default="gold_on_dark",
                     help="thresholds for your board (see PRESETS in stones/detect.py)")
     ap.add_argument("--headless", action="store_true", help="no window (for videos / tests)")
     args = ap.parse_args(argv)
     cap = openCamera(args.camera)
     try:
-        run(cap, loadBot(args.bot), Player.black if args.human == "black" else Player.white, args.headless,
+        run(cap, loadBot(args.bot, args.agent_type), Player.black if args.human == "black" else Player.white, args.headless,
             stones=StoneRecognition(**PRESETS[args.preset]))
     finally:
         cap.release()

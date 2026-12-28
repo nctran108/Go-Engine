@@ -9,7 +9,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from go.goboard import Move
 from go.gotypes import Player, Point
 from stones.detect import EMPTY, BLACK, WHITE
-from stones.gameloop import RealtimeGame
+import pytest
+from stones.gameloop import RealtimeGame, RandomBot, loadBot
 from stones.tracker import engineToVision
 
 
@@ -96,3 +97,13 @@ def test_pass_and_resign():
     rg = RealtimeGame(ScriptedBot([]))
     assert rg.humanResign() == ["HUMAN resigns", "GAME OVER"]
     assert rg.step(np.zeros((19, 19), int)) == []
+
+
+def test_loadbot_without_a_file_is_the_random_bot():
+    assert isinstance(loadBot(None), RandomBot)
+    assert isinstance(loadBot(None, "ac"), RandomBot)
+
+
+def test_loadbot_rejects_an_unknown_agent_type():
+    with pytest.raises(ValueError):
+        loadBot("whatever.hdf5", "nonsense")
