@@ -95,3 +95,65 @@ def test_waiting_for_the_agents_stone_is_explained(capsys):
     realtime.run(Cam([empty] * 40 + [stone] * 40), Bot(), Player.black, headless=True, diag_every=10)
     out = capsys.readouterr().out
     assert "waiting for the agent's stone: place it at row 9 col 9" in out and "not exactly one NEW stone" not in out
+
+
+# ---------------------------------------------------------------------------------------------
+# WHITE stones. There is no photo of one on the board yet, so a stone is SIMULATED: a soft disc in the colour
+# of the white stones that sit in the bowl at the top-left of data/webcam/empty.png (median of its bright pixels).
+# Replace with a real frame as soon as there is one.
+WHITE_BGR = (175, 184, 145)
+BLACK_GRAY = 14
+
+
+def disc(img, points, spacing, r, c, colour, radius=0.42):
+    out = img.astype(np.float32)
+    x, y = points[r, c]
+    rad = spacing[r, c] * radius
+    yy, xx = np.mgrid[0:img.shape[0], 0:img.shape[1]]
+    w = np.clip((rad - np.sqrt((xx - x) ** 2 + ((yy - y) / 0.85) ** 2)) / 2.0 + 0.5, 0, 1)[..., None]
+    return np.clip(out * (1 - w) + np.array(colour, np.float32) * w, 0, 255).astype(np.uint8)
+
+
+def grid_of(empty):
+    points = image_processing.findGrid(empty)[2]
+    return points, StoneRecognition().spacing(points)
+
+
+@pytest.mark.parametrize("gain", [0.7, 1.0, 1.3])
+def test_simulated_white_stone_is_white_everywhere_on_the_board(gain):
+    empty, _, _ = frames()
+    points, spacing = grid_of(empty)
+    rec = StoneRecognition()
+    rec.calibrate([empty] * 5, points)
+    for r, c in [(0, 0), (3, 3), (9, 9), (15, 15), (17, 17), (9, 1), (1, 9), (12, 5)]:
+        board = rec.process(disc(empty, points, spacing, r, c, np.array(WHITE_BGR) * gain), points)
+        assert board[r, c] == WHITE and (board != EMPTY).sum() == 1, (r, c, gain)
+
+
+def test_white_stone_for_the_agent_is_confirmed(capsys):
+    empty, _, _ = frames()
+    points, spacing = grid_of(empty)
+    black = disc(empty, points, spacing, 15, 15, [BLACK_GRAY] * 3)
+    both = disc(black, points, spacing, 9, 9, WHITE_BGR)                       # the agent (white) answers at K10
+    realtime.run(Cam([empty] * 40 + [black] * 25 + [both] * 25), Bot(), Player.black, headless=True, diag_every=15)
+    out = capsys.readouterr().out
+    assert out.index("AGENT plays K10") < out.index("agent stone confirmed")
+
+
+def test_human_plays_white(capsys):
+    class TwoMoves:
+        moves = [(10, 10), (4, 4)]
+
+        def select_move(self, game_state):
+            from go.goboard import Move
+            from go.gotypes import Point
+            return Move.play(Point(*self.moves.pop(0)))
+
+    empty, _, _ = frames()
+    points, spacing = grid_of(empty)
+    agent_black = disc(empty, points, spacing, 9, 9, [BLACK_GRAY] * 3)          # the agent opens at K10
+    human_white = disc(agent_black, points, spacing, 15, 15, WHITE_BGR)         # you answer at Q4
+    realtime.run(Cam([empty] * 40 + [agent_black] * 25 + [human_white] * 25), TwoMoves(), Player.white,
+                 headless=True, diag_every=15)
+    out = capsys.readouterr().out
+    assert out.index("AGENT plays K10") < out.index("agent stone confirmed") < out.index("HUMAN plays Q4") < out.index("AGENT plays D4")
